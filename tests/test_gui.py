@@ -3,6 +3,7 @@
 Linux: tools/run_tests.sh starts Xvfb + the Openbox window manager (click-to-focus)
 so the focus test means something. On Windows/macOS run pytest on a desktop session.
 """
+import os
 import time
 
 import numpy as np
@@ -224,3 +225,86 @@ def test_air_app_runs_shows_info_and_releases_keys_on_exit():
     assert ("key_down", "shift") in rec.calls
     assert rec.calls[-1] == ("key_up", "shift")                 # released at shutdown
     assert any(c[0] == "move" for c in rec.calls)               # face moved the mouse
+
+
+# --- game mode: real browser with pointer lock (EaglercraftX-style) ---------------
+def _playwright_js():
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        return None, None
+    try:
+        path = subprocess.run([node, "-e", "console.log(require.resolve('playwright'))"],
+                              capture_output=True, text=True, timeout=30,
+                              env={**os.environ, "NODE_PATH": os.environ.get(
+                                  "NODE_PATH", "/opt/node-tools/node_modules")}).stdout.strip()
+    except Exception:
+        return None, None
+    return (node, path) if path else (None, None)
+
+
+def test_pointer_locked_browser_receives_relative_look_keys_and_buttons():
+    """Browser Minecraft reads the camera from movementX/Y under pointer lock. Relative
+    moves (MoveBy -> move_rel) must arrive 1:1; held keys/buttons and the wheel too."""
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+    node, pw = _playwright_js()
+    if not node:
+        pytest.skip("needs node + playwright (JavaScript) with Chromium")
+    script = Path(__file__).parent / "browser" / "pointer_lock.js"
+    r = subprocess.run([node, str(script), sys.executable, pw], capture_output=True, text=True,
+                       timeout=120)
+    assert r.returncode == 0, r.stderr[-2000:]
+    res = json.loads(r.stdout.strip().splitlines()[-1])
+    assert res["locked"] is True
+    assert res["movement"] == [200, -100]                     # 20 x (10, -5) px
+    assert res["keys"][:2] == ["down:KeyW", "up:KeyW"]
+    assert res["keys"][-2:] == ["down:KeyE", "up:KeyE"]
+    assert res["buttons"] == ["down:0", "up:0", "down:2", "up:2"]
+    assert res["wheel"] == [1]                                # scroll(-1) = wheel down = next hotbar slot
+
+
+class FakeGameDetector(FakeDetector):
+    def detect(self, frame, t):
+        from gesturectl.detector import AirObservation
+        return AirObservation(face=synth.face(), hands={"right": synth.pose("fist")})
+
+
+@pytest.mark.parametrize("hotkey_pause", [False, True])
+def test_game_app_holds_attack_and_f8_pauses(hotkey_pause):
+    from gesturectl.app import App
+    cfg = Config(camera_retries=3)
+    rec, cam, det = RecordingBackend(), FakeCamera(20), FakeGameDetector()
+    app = App("game", cfg, rec, cam, det, log=lambda *_: None, global_hotkeys=True)
+    assert app.hotkeys is not None                     # pynput listener started on this display
+    if hotkey_pause:
+        app.hotkeys.events.put("pause")                # what pressing F8 in the game queues
+    assert app.run() == 0
+    if hotkey_pause:
+        assert app.pipeline.paused and ("mouse_down", "left") not in rec.calls
+    else:
+        assert ("mouse_down", "left") in rec.calls
+        assert rec.calls[-1] == ("mouse_up", "left")    # released at shutdown
+
+
+def test_global_hotkey_process_sees_real_f8_and_f9(pynput_backend):
+    """F8/F9 pressed system-wide (here: injected through XTest) reach the app's queue."""
+    from gesturectl.hotkeys import GlobalHotkeys
+    hk = GlobalHotkeys()
+    assert hk.start()
+    try:
+        got = []
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and "pause" not in got:   # child needs time to start
+            pynput_backend.tap("f8")
+            time.sleep(0.5)
+            got += hk.drain()
+        pynput_backend.tap("f9")
+        time.sleep(0.5)
+        got += hk.drain()
+        assert "pause" in got and got[-1] == "recalibrate"
+    finally:
+        hk.stop()

@@ -61,4 +61,29 @@ class TypeText:
     text: str
 
 
-Command = Union[Move, Click, Press, Release, Scroll, ToggleKeyboard, KeyDown, KeyUp, Tap, TypeText]
+# --- game modes ----------------------------------------------------------------
+@dataclass(frozen=True)
+class MoveBy:
+    """Relative mouse motion in pixels (what games with pointer lock read as "look")."""
+    dx: int
+    dy: int
+
+
+@dataclass(frozen=True)
+class MouseDown:
+    button: Literal["left", "right", "middle"]
+
+
+@dataclass(frozen=True)
+class MouseUp:
+    button: Literal["left", "right", "middle"]
+
+
+@dataclass(frozen=True)
+class PadUpdate:
+    """Full virtual-gamepad state for this frame (see gamepad.PadState)."""
+    state: object
+
+
+Command = Union[Move, Click, Press, Release, Scroll, ToggleKeyboard, KeyDown, KeyUp, Tap,
+                TypeText, MoveBy, MouseDown, MouseUp, PadUpdate]

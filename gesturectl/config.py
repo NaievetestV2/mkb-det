@@ -7,6 +7,10 @@ from pathlib import Path
 
 from .air_keymap import OTHER_HAND_DEFAULT, WRITING_HAND_DEFAULT, parse_keymap
 from .charsets import CHARSETS
+from .game_keymap import (GAME_LEFT_DEFAULT, GAME_RIGHT_DEFAULT, PAD_LEFT_DEFAULT,
+                          PAD_RIGHT_DEFAULT, parse_map, validate_game_action,
+                          validate_pad_action)
+from .keys import is_valid_key
 
 
 @dataclass
@@ -38,17 +42,34 @@ class Config:
     charset: str = "en"          # language written at start: en, th or num
     writing_poses: dict = field(default_factory=lambda: dict(WRITING_HAND_DEFAULT))
     other_poses: dict = field(default_factory=lambda: dict(OTHER_HAND_DEFAULT))
+    # --- game / gamepad modes (user-requested extension) ---
+    look_speed: float = 1200.0   # mouse pixels per second when the head is turned look_range or more
+    look_deadzone: float = 0.012 # head offset (share of image size) that does nothing
+    look_range: float = 0.06     # head offset that gives full speed
+    look_curve: float = 1.6      # >1 = finer control near the centre
+    look_invert_y: bool = False
+    walk_deadzone: float = 0.05  # hand offset (share of image height) before a walk key goes down
+    walk_range: float = 0.12     # hand offset that gives a full gamepad stick
+    walk_keys: str = "wasd"      # forward, left, back, right (AZERTY: "zqsd")
+    sprint_key: str = "ctrl"
+    sneak_key: str = "shift"
+    game_left_poses: dict = field(default_factory=lambda: dict(GAME_LEFT_DEFAULT))
+    game_right_poses: dict = field(default_factory=lambda: dict(GAME_RIGHT_DEFAULT))
+    pad_left_poses: dict = field(default_factory=lambda: dict(PAD_LEFT_DEFAULT))
+    pad_right_poses: dict = field(default_factory=lambda: dict(PAD_RIGHT_DEFAULT))
 
     def __post_init__(self) -> None:
         self.validate()
 
     def validate(self) -> None:
         positive = ("pinch", "ear", "mar", "gain", "scroll_step", "min_cutoff", "d_cutoff",
-                    "commit_gap", "thumb_out", "min_ink")
+                    "commit_gap", "thumb_out", "min_ink", "look_speed", "look_range",
+                    "look_curve", "walk_deadzone", "walk_range")
         for name in positive:
             if getattr(self, name) <= 0:
                 raise ValueError(f"config '{name}' must be > 0, got {getattr(self, name)}")
-        for name in ("hold_blink", "hold_toggle", "hold_drag", "beta", "pose_hold"):
+        for name in ("hold_blink", "hold_toggle", "hold_drag", "beta", "pose_hold",
+                     "look_deadzone"):
             if getattr(self, name) < 0:
                 raise ValueError(f"config '{name}' must be >= 0, got {getattr(self, name)}")
         if not 0 <= self.active_margin < 0.5:
@@ -61,9 +82,23 @@ class Config:
             raise ValueError(f"config 'writing_hand' must be 'right' or 'left', got {self.writing_hand!r}")
         if self.charset not in CHARSETS:
             raise ValueError(f"config 'charset' must be one of {sorted(CHARSETS)}, got {self.charset!r}")
+        if self.look_deadzone >= self.look_range:
+            raise ValueError("config 'look_deadzone' must be smaller than 'look_range'")
+        if self.walk_deadzone >= self.walk_range:
+            raise ValueError("config 'walk_deadzone' must be smaller than 'walk_range'")
+        if len(self.walk_keys) != 4 or not all(is_valid_key(k) for k in self.walk_keys):
+            raise ValueError(f"config 'walk_keys' must be 4 keys (forward, left, back, right), "
+                             f"got {self.walk_keys!r}")
+        for name in ("sprint_key", "sneak_key"):
+            if not is_valid_key(getattr(self, name)):
+                raise ValueError(f"config '{name}': unknown key {getattr(self, name)!r}")
         try:
             self.writing_poses = parse_keymap(self.writing_poses, writing=True)
             self.other_poses = parse_keymap(self.other_poses, writing=False)
+            self.game_left_poses = parse_map(self.game_left_poses, validate_game_action)
+            self.game_right_poses = parse_map(self.game_right_poses, validate_game_action)
+            self.pad_left_poses = parse_map(self.pad_left_poses, validate_pad_action)
+            self.pad_right_poses = parse_map(self.pad_right_poses, validate_pad_action)
         except ValueError as exc:
             raise ValueError(f"config pose map: {exc}") from None
 

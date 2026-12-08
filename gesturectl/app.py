@@ -4,7 +4,8 @@ One GUI toolkit (Tk) for everything, on the main thread, so it behaves the same
 on Windows, macOS and Linux (no cv2.imshow / Tk event-loop clash).
 
 Keys in the preview window: Esc = quit, P = pause/resume, C = recalibrate face
-(face and air modes).
+(face, air, game and gamepad modes). With global_hotkeys (game modes) F8 = pause
+and F9 = recalibrate also work while another window (the game) has focus.
 """
 from __future__ import annotations
 
@@ -22,15 +23,18 @@ from .virtual_keyboard import VirtualKeyboard
 
 class App:
     def __init__(self, mode: str, cfg: Config, backend: Backend, camera: Camera,
-                 detector: LandmarkDetector, preview: bool = True, log=print, control=None):
+                 detector: LandmarkDetector, preview: bool = True, log=print, control=None,
+                 gamepad=None, global_hotkeys: bool = False):
         self.cfg, self.camera, self.detector, self.log = cfg, camera, detector, log
         self.root = tk.Tk()
         self.root.title(f"Gesture Control - {mode} mode  (Esc quit, P pause"
-                        + (", C recalibrate)" if mode in ("face", "air") else ")"))
+                        + (", C recalibrate" if mode != "hand" else "")
+                        + (", F8/F9 anywhere)" if global_hotkeys else ")"))
         self.root.configure(bg="black")
         screen = (self.root.winfo_screenwidth(), self.root.winfo_screenheight())
         self.keyboard = VirtualKeyboard(self.root, backend)
-        executor = Executor(backend, screen, cfg, on_toggle_keyboard=self.keyboard.toggle)
+        executor = Executor(backend, screen, cfg, on_toggle_keyboard=self.keyboard.toggle,
+                            gamepad=gamepad)
         self.pipeline = Pipeline(mode, detector, executor, cfg, control=control)
         self.preview = preview
         self.label = tk.Label(self.root, bg="black")
@@ -58,6 +62,13 @@ class App:
         self._t0 = time.monotonic()
         self._running = False
         self.frames = 0
+        self.hotkeys = None
+        if global_hotkeys:
+            from .hotkeys import GlobalHotkeys
+            self.hotkeys = GlobalHotkeys()
+            if not self.hotkeys.start():
+                self.log("warning: global hotkeys F8/F9 unavailable; use P/C in this window")
+                self.hotkeys = None
         self.log(f"screen {screen[0]}x{screen[1]}, keyboard focus mode: {self.keyboard.focus_mode}")
 
     def toggle_pause(self) -> None:
@@ -68,9 +79,18 @@ class App:
         self._running = False
         self.root.quit()
 
+    def handle_hotkeys(self) -> None:
+        for event in self.hotkeys.drain() if self.hotkeys else ():
+            if event == "pause":
+                self.toggle_pause()
+            elif event == "recalibrate":
+                self.pipeline.recalibrate()
+                self.log("recentred")
+
     def step(self) -> None:
         if not self._running:
             return
+        self.handle_hotkeys()
         frame = self.camera.read()
         if frame is None:
             self._failures += 1
@@ -105,6 +125,8 @@ class App:
         except KeyboardInterrupt:
             pass
         finally:
+            if self.hotkeys:
+                self.hotkeys.stop()
             self.pipeline.shutdown()   # release a held mouse button no matter how we exit
             self.camera.release()
             self.detector.close()

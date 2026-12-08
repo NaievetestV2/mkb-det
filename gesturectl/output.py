@@ -8,8 +8,8 @@ from __future__ import annotations
 import sys
 from typing import Callable, Protocol
 
-from .commands import (Click, Command, KeyDown, KeyUp, Move, Press, Release, Scroll, Tap,
-                       ToggleKeyboard, TypeText)
+from .commands import (Click, Command, KeyDown, KeyUp, MouseDown, MouseUp, Move, MoveBy,
+                       PadUpdate, Press, Release, Scroll, Tap, ToggleKeyboard, TypeText)
 from .config import Config
 from .filters import OneEuro
 from .keys import KEY_NAMES, MODIFIERS, is_valid_key  # noqa: F401  (re-exported)
@@ -27,6 +27,9 @@ class Backend(Protocol):
     def tap(self, key: str) -> None: ...
     def key_down(self, key: str) -> None: ...
     def key_up(self, key: str) -> None: ...
+    def move_rel(self, dx: int, dy: int) -> None: ...
+    def mouse_down(self, button: str) -> None: ...
+    def mouse_up(self, button: str) -> None: ...
 
 
 class PynputBackend:
@@ -36,7 +39,8 @@ class PynputBackend:
         from pynput import keyboard, mouse   # lazy: importing pynput needs a display on Linux
         self._mouse = mouse.Controller()
         self._kb = keyboard.Controller()
-        self._buttons = {"left": mouse.Button.left, "right": mouse.Button.right}
+        self._buttons = {"left": mouse.Button.left, "right": mouse.Button.right,
+                         "middle": mouse.Button.middle}
         self._keys = {name: getattr(keyboard.Key, name) for name in KEY_NAMES
                       if hasattr(keyboard.Key, name)}
         self._x11 = None
@@ -61,6 +65,15 @@ class PynputBackend:
 
     def scroll(self, dy: int) -> None:
         self._mouse.scroll(0, dy)
+
+    def move_rel(self, dx: int, dy: int) -> None:
+        self._mouse.move(dx, dy)         # relative: SendInput MOUSEEVENTF_MOVE / CGEvent / XTest
+
+    def mouse_down(self, button: str) -> None:
+        self._mouse.press(self._buttons[button])
+
+    def mouse_up(self, button: str) -> None:
+        self._mouse.release(self._buttons[button])
 
     def type_text(self, text: str) -> None:
         for ch in text:
@@ -95,7 +108,7 @@ class RecordingBackend:
 
     def _log(self, *call) -> None:
         self.calls.append(call)
-        if self._echo and call[0] != "move":        # moves happen every frame: too noisy to print
+        if self._echo and call[0] not in ("move", "move_rel"):        # moves happen every frame: too noisy to print
             self._echo(" ".join(str(c) for c in call))
 
     def move(self, x, y): self._log("move", x, y)
@@ -107,13 +120,16 @@ class RecordingBackend:
     def tap(self, key): self._log("tap", key)
     def key_down(self, key): self._log("key_down", key)
     def key_up(self, key): self._log("key_up", key)
+    def move_rel(self, dx, dy): self._log("move_rel", dx, dy)
+    def mouse_down(self, button): self._log("mouse_down", button)
+    def mouse_up(self, button): self._log("mouse_up", button)
 
 
 class Executor:
     """Maps Move(0..1) to screen pixels with clamping and One Euro smoothing; forwards the rest."""
 
     def __init__(self, backend: Backend, screen: tuple[int, int], cfg: Config,
-                 on_toggle_keyboard: Callable[[], None] | None = None):
+                 on_toggle_keyboard: Callable[[], None] | None = None, gamepad=None):
         if screen[0] < 1 or screen[1] < 1:
             raise ValueError(f"invalid screen size {screen}")
         self.backend, self.screen = backend, screen
@@ -122,6 +138,9 @@ class Executor:
         self.on_toggle_keyboard = on_toggle_keyboard
         self.button_down = False
         self.held_keys: list[str] = []          # in press order, released in reverse
+        self.held_buttons: list[str] = []       # mouse buttons held by game mode
+        self.gamepad = gamepad                  # gamepad mode output (VGamepadBackend / RecordingGamepad)
+        self.pad_active = False
 
     def to_pixels(self, x: float, y: float) -> tuple[float, float]:
         cx, cy = (min(max(v, 0.0), 1.0) for v in (x, y))
@@ -157,6 +176,22 @@ class Executor:
         elif isinstance(cmd, TypeText):
             if cmd.text:
                 self.backend.type_text(cmd.text)
+        elif isinstance(cmd, MoveBy):
+            if cmd.dx or cmd.dy:
+                self.backend.move_rel(cmd.dx, cmd.dy)
+        elif isinstance(cmd, MouseDown):
+            if cmd.button not in self.held_buttons:
+                self.backend.mouse_down(cmd.button)
+                self.held_buttons.append(cmd.button)
+        elif isinstance(cmd, MouseUp):
+            if cmd.button in self.held_buttons:
+                self.backend.mouse_up(cmd.button)
+                self.held_buttons.remove(cmd.button)
+        elif isinstance(cmd, PadUpdate):
+            if self.gamepad is None:
+                raise RuntimeError("PadUpdate without a gamepad backend")
+            self.gamepad.update(cmd.state)
+            self.pad_active = True
         else:
             raise TypeError(f"unknown command {cmd!r}")
 
@@ -165,7 +200,7 @@ class Executor:
             self.execute(cmd, t)
 
     def safe_stop(self) -> None:
-        """Never leave the left button or any key held down (exit, pause, crash)."""
+        """Never leave a mouse button, key or gamepad input held (exit, pause, crash)."""
         if self.button_down:
             self.backend.release()
             self.button_down = False
@@ -175,5 +210,17 @@ class Executor:
             except Exception:                    # keep releasing the others
                 pass
         self.held_keys.clear()
+        for button in reversed(self.held_buttons):
+            try:
+                self.backend.mouse_up(button)
+            except Exception:
+                pass
+        self.held_buttons.clear()
+        if self.gamepad is not None and self.pad_active:
+            try:
+                self.gamepad.reset()             # sticks centred, nothing pressed
+            except Exception:
+                pass
+            self.pad_active = False
         self.fx.reset()
         self.fy.reset()

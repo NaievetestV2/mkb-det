@@ -54,7 +54,7 @@ def frames_from(args):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=("hand", "face", "air"))
+    ap.add_argument("mode", choices=("hand", "face", "air", "game", "gamepad"))
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--images", nargs="+")
     src.add_argument("--video")
@@ -69,7 +69,7 @@ def main(argv=None) -> int:
     control = make_controller(args.mode, cfg)
     times, found = [], 0
     t_start = time.perf_counter()
-    det_ctx = (AirDetector(args.models) if args.mode == "air"
+    det_ctx = (AirDetector(args.models) if args.mode in ("air", "game", "gamepad")
                else LandmarkDetector(args.mode, args.models))
     with det_ctx as det:
         for i, (_, frame) in enumerate(frames_from(args)):
@@ -79,7 +79,8 @@ def main(argv=None) -> int:
             dt = time.perf_counter() - t0
             if i >= args.warmup:
                 times.append(dt * 1000)
-                found += bool(pts.face or pts.hands) if args.mode == "air" else pts is not None
+                found += (bool(pts.face or pts.hands) if args.mode in ("air", "game", "gamepad")
+                          else pts is not None)
     wall = time.perf_counter() - t_start
     if not times:
         sys.exit("not enough frames")

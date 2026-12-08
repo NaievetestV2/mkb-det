@@ -4,10 +4,12 @@
     python main.py face            # face mode
     python main.py air             # air mode: face = mouse, write letters in the air, poses = keys
     python main.py air --teach กขค # draw these characters once each to teach your handwriting
+    python main.py game            # Minecraft-like games: face = look, left hand = walk, right = act
+    python main.py gamepad         # backup: virtual Xbox 360 pad (needs: pip install vgamepad)
     python main.py hand --dry-run  # print commands instead of moving the mouse
     python main.py --help
 
-Exit codes: 0 ok, 1 runtime error, 2 model/config problem, 3 camera problem.
+Exit codes: 0 ok, 1 runtime error, 2 model/config/gamepad problem, 3 camera problem.
 """
 from __future__ import annotations
 
@@ -24,7 +26,8 @@ ROOT = Path(__file__).resolve().parent
 
 def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Control the computer with hand or face gestures.")
-    p.add_argument("mode", nargs="?", default="hand", choices=("hand", "face", "air"))
+    p.add_argument("mode", nargs="?", default="hand",
+                   choices=("hand", "face", "air", "game", "gamepad"))
     p.add_argument("--camera", type=int, default=0, help="webcam index (default 0)")
     p.add_argument("--width", type=int, default=640)
     p.add_argument("--height", type=int, default=480)
@@ -84,8 +87,17 @@ def main(argv=None) -> int:
         except (OSError, ValueError) as exc:
             print(f"template error: {exc}", file=sys.stderr)
             return 2
+    gamepad = None
+    if args.mode == "gamepad":
+        from gesturectl.gamepad import GamepadUnavailable, RecordingGamepad, VGamepadBackend
+        try:
+            gamepad = RecordingGamepad(echo=print) if args.dry_run else VGamepadBackend()
+        except GamepadUnavailable as exc:
+            print(exc, file=sys.stderr)
+            return 2
     try:
-        detector = (AirDetector(args.models, cfg.swap_hands) if args.mode == "air"
+        detector = (AirDetector(args.models, cfg.swap_hands)
+                    if args.mode in ("air", "game", "gamepad")
                     else LandmarkDetector(args.mode, args.models))
     except ModelMissingError as exc:
         print(exc, file=sys.stderr)
@@ -101,7 +113,8 @@ def main(argv=None) -> int:
         backend = RecordingBackend(echo=print) if args.dry_run else PynputBackend()
         from gesturectl.app import App
         app = App(args.mode, cfg, backend, camera, detector, preview=not args.no_preview,
-                  control=control)
+                  control=control, gamepad=gamepad,
+                  global_hotkeys=args.mode in ("air", "game", "gamepad"))
     except Exception:
         camera.release()
         detector.close()

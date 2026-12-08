@@ -69,6 +69,11 @@ app.App  ─ ลูป Tk: read → Pipeline → overlay → แสดงใน 
 | `charsets.py`, `data/templates.json` | ชุดตัวอักษร en/th/num; แม่แบบจากฟอนต์ 9–11 แบบ (`tools/build_templates.py`) | – |
 | `detector.AirDetector` | HandLandmarker (2 มือ + handedness) + FaceLandmarker ในเฟรมเดียว; `assign_hands` กลับฉลากซ้าย/ขวาเพราะเฟรมไม่กลับด้าน | mediapipe |
 | `tools/eval_recognizer.py` | วัดความแม่นยำแบบตัวแทน leave-one-font-out | build_templates |
+| **โหมด game / gamepad** (ส่วนเสริมตามคำขอผู้ใช้) | | |
+| `game_control.py` | `GameControl`: `FaceStick` (หัน = ความเร็วกล้อง → `MoveBy` สัมพัทธ์, สะสมเศษพิกเซล), `HandStick` (มือซ้าย = จอยเดิน → W/A/S/D มี hysteresis), `PoseAction` (ท่า → การกระทำหลังค้าง `pose_hold`); `GamepadControl` → `PadUpdate` | hand_pose, gamepad |
+| `game_keymap.py` | ตารางท่าค่าเริ่มต้น + ตรวจค่า (`walk/sprint/sneak`, `key:`, `tap:`, `mouse:`, `scroll:`, `pad:`) | air_keymap, keys |
+| `gamepad.py` | `PadState`, `VGamepadBackend` (vgamepad, ไม่บังคับติดตั้ง), `RecordingGamepad` | vgamepad (optional) |
+| `hotkeys.py` | F8/F9 ทั้งระบบ ด้วย pynput listener ใน **โปรเซสแยก** | pynput |
 | `main.py` (ราก) | CLI | app |
 | `tools/download_models.py` | ดาวน์โหลดโมเดล + แสดง SHA-256 | urllib |
 | `tools/benchmark.py` | วัดเวลาอนุมาน/FPS จากภาพ, วิดีโอ หรือกล้อง | detector |
