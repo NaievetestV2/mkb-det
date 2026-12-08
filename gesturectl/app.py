@@ -21,7 +21,7 @@ from .virtual_keyboard import VirtualKeyboard
 
 class App:
     def __init__(self, mode: str, cfg: Config, backend: Backend, camera: Camera,
-                 detector: LandmarkDetector, preview: bool = True, log=print):
+                 detector: LandmarkDetector, preview: bool = True, log=print, feature_log=None):
         self.cfg, self.camera, self.detector, self.log = cfg, camera, detector, log
         self.root = tk.Tk()
         self.root.title(f"Gesture Control - {mode} mode  (Esc quit, P pause"
@@ -30,7 +30,7 @@ class App:
         screen = (self.root.winfo_screenwidth(), self.root.winfo_screenheight())
         self.keyboard = VirtualKeyboard(self.root, backend)
         executor = Executor(backend, screen, cfg, on_toggle_keyboard=self.keyboard.toggle)
-        self.pipeline = Pipeline(mode, detector, executor, cfg)
+        self.pipeline = Pipeline(mode, detector, executor, cfg, feature_log=feature_log)
         self.preview = preview
         self.label = tk.Label(self.root, bg="black")
         if preview:

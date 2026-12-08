@@ -12,7 +12,11 @@
 
 Differences from the report's prototype (see PROJECT_ANALYSIS.md section 7):
 * the hand leaving the frame during a pinch cancels the click (C3);
-* a gesture must be stable for `stable_frames` frames (C5).
+* a gesture must be stable for `stable_frames` frames (C5);
+* pinch_style "natural" (default, after user testing, C17): a pinch counts with
+  ring/pinky curled, as long as the pinching finger is not curled into the palm
+  (which is what separates it from a fist); "strict" keeps the report's rule;
+* hysteresis: a held pinch ends only when the ratio rises above `pinch_release`.
 """
 from __future__ import annotations
 
@@ -22,6 +26,8 @@ from .commands import Click, Command, Move, Press, Release, Scroll, ToggleKeyboa
 from .config import Config
 from .geometry import (HAND_POINTS, INDEX_MCP, INDEX_TIP, MIDDLE_TIP, PINKY_MCP, THUMB_TIP,
                        WRIST, Point, dist, ratio)
+
+MIDDLE_MCP = 9
 from .timing import Debouncer, Hold
 
 POINT, TWO, FIST = "POINT", "TWO", "FIST"
@@ -44,15 +50,36 @@ def pinch_ratios(p: Sequence[Point]) -> tuple[float, float]:
             ratio(dist(p[THUMB_TIP], p[MIDDLE_TIP]), palm))
 
 
-def classify_hand(p: Sequence[Point], cfg: Config) -> str:
+def finger_openness(p: Sequence[Point]) -> tuple[float, float]:
+    """(index, middle) tip-to-own-knuckle distance / palm width.
+
+    Curled into the palm (fist) ~0.2-0.4; bent forward to meet the thumb or straight ~0.6-1.2.
+    """
+    palm = dist(p[INDEX_MCP], p[PINKY_MCP])
+    return (ratio(dist(p[INDEX_TIP], p[INDEX_MCP]), palm),
+            ratio(dist(p[MIDDLE_TIP], p[MIDDLE_MCP]), palm))
+
+
+def classify_hand(p: Sequence[Point], cfg: Config, held: str | None = None) -> str:
+    """Name the hand shape. `held` is the gesture currently held: a pinch that is
+    already held uses the looser `pinch_release` threshold (hysteresis)."""
     if len(p) < HAND_POINTS:
         raise ValueError(f"expected {HAND_POINTS} hand landmarks, got {len(p)}")
     up = fingers_up(p)
-    if up[2] and up[3]:                       # ring + pinky extended: pinch shapes
-        r_index, r_middle = pinch_ratios(p)
-        if r_index < cfg.pinch:
+    r_index, r_middle = pinch_ratios(p)
+    t_index = cfg.pinch_release if held == PINCH_INDEX else cfg.pinch
+    t_middle = cfg.pinch_release if held == PINCH_MIDDLE else cfg.pinch
+    if cfg.pinch_style == "strict":
+        if up[2] and up[3]:                   # report table 6: ring + pinky extended
+            if r_index < t_index:
+                return PINCH_INDEX
+            if r_middle < t_middle:
+                return PINCH_MIDDLE
+    else:
+        o_index, o_middle = finger_openness(p)
+        if r_index < t_index and o_index > cfg.pinch_open:
             return PINCH_INDEX
-        if r_middle < cfg.pinch:
+        if r_middle < t_middle and o_middle > cfg.pinch_open and r_index >= cfg.pinch:
             return PINCH_MIDDLE
     return {(True, False, False, False): POINT,
             (True, True, False, False): TWO,
@@ -92,7 +119,7 @@ class HandControl:
         if not p:
             self.raw = None
             return self._hand_lost()
-        self.raw = classify_hand(p, self.cfg)
+        self.raw = classify_hand(p, self.cfg, held=self.prev)
         g = self.debounce.update(self.raw)
         out: list[Command] = []
         if g != self.prev:

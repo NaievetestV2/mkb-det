@@ -33,6 +33,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--dry-run", action="store_true",
                    help="do not control the real mouse/keyboard; print the commands instead")
     p.add_argument("--no-preview", action="store_true", help="hide the camera image")
+    p.add_argument("--log-features", type=Path, metavar="CSV",
+                   help="write per-frame gesture measurements (numbers only, no images) to CSV")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return p.parse_args(argv)
 
@@ -69,15 +71,26 @@ def main(argv=None) -> int:
         print(exc, file=sys.stderr)
         return 3
 
+    log_file = None
     try:
         backend = RecordingBackend(echo=print) if args.dry_run else PynputBackend()
         from gesturectl.app import App
-        app = App(args.mode, cfg, backend, camera, detector, preview=not args.no_preview)
+        log_file = (open(args.log_features, "w", newline="", encoding="utf-8")
+                    if args.log_features else None)
+        app = App(args.mode, cfg, backend, camera, detector, preview=not args.no_preview,
+                  feature_log=log_file)
     except Exception:
         camera.release()
         detector.close()
+        if log_file:
+            log_file.close()
         raise
-    return app.run()
+    try:
+        return app.run()
+    finally:
+        if log_file:
+            log_file.close()
+            print(f"feature log written to {args.log_features}")
 
 
 if __name__ == "__main__":
