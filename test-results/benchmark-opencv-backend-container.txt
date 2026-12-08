@@ -1,0 +1,60 @@
+== hand, OpenCV backend
+machine: Linux-6.18.44-fc-v1362-x86_64-with-glibc2.39 | x86_64 | python 3.13.18
+backend: CvLandmarkDetector
+mode hand: 95 frames measured (after 5 warm-up), landmarks found in 95
+per frame ms: mean 29.0  median 15.7  p95 56.3  max 62.6
+processing-only rate: 34.5 frames/s
+== hand, OpenCV backend, AVX code paths disabled in OpenCV (OPENCV_CPU_DISABLE)
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_SKX'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_COMMON'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_KNL'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_KNM'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_CNL'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_CLX'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_ICL'.
+OPENCV: Trying to disable unknown CPU feature: 'F16C'.
+machine: Linux-6.18.44-fc-v1362-x86_64-with-glibc2.39 | x86_64 | python 3.13.18
+backend: CvLandmarkDetector
+mode hand: 95 frames measured (after 5 warm-up), landmarks found in 95
+per frame ms: mean 34.4  median 20.0  p95 65.6  max 80.3
+processing-only rate: 29.1 frames/s
+== face, OpenCV backend
+machine: Linux-6.18.44-fc-v1362-x86_64-with-glibc2.39 | x86_64 | python 3.13.18
+backend: CvLandmarkDetector
+mode face: 95 frames measured (after 5 warm-up), landmarks found in 19
+per frame ms: mean 9.1  median 9.2  p95 15.5  max 19.0
+processing-only rate: 109.5 frames/s
+== face, OpenCV backend, AVX code paths disabled in OpenCV (OPENCV_CPU_DISABLE)
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_SKX'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_COMMON'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_KNL'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_KNM'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_CNL'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_CLX'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_ICL'.
+OPENCV: Trying to disable unknown CPU feature: 'F16C'.
+machine: Linux-6.18.44-fc-v1362-x86_64-with-glibc2.39 | x86_64 | python 3.13.18
+backend: CvLandmarkDetector
+mode face: 95 frames measured (after 5 warm-up), landmarks found in 19
+per frame ms: mean 15.5  median 15.1  p95 27.7  max 56.0
+processing-only rate: 64.5 frames/s
+== air, OpenCV backend
+machine: Linux-6.18.44-fc-v1362-x86_64-with-glibc2.39 | x86_64 | python 3.13.18
+backend: CvAirDetector
+mode air: 95 frames measured (after 5 warm-up), landmarks found in 95
+per frame ms: mean 49.9  median 48.7  p95 80.8  max 99.0
+processing-only rate: 20.1 frames/s
+== air, OpenCV backend, AVX code paths disabled in OpenCV (OPENCV_CPU_DISABLE)
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_SKX'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_COMMON'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_KNL'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_KNM'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_CNL'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_CLX'.
+OPENCV: Trying to disable unknown CPU feature: 'AVX512_ICL'.
+OPENCV: Trying to disable unknown CPU feature: 'F16C'.
+machine: Linux-6.18.44-fc-v1362-x86_64-with-glibc2.39 | x86_64 | python 3.13.18
+backend: CvAirDetector
+mode air: 95 frames measured (after 5 warm-up), landmarks found in 95
+per frame ms: mean 53.3  median 50.9  p95 89.5  max 123.7
+processing-only rate: 18.7 frames/s

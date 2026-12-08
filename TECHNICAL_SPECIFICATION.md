@@ -58,6 +58,8 @@ app.App  ─ ลูป Tk: read → Pipeline → overlay → แสดงใน 
 | `camera.py` | เปิดกล้อง + ตรวจว่าเปิดได้, อ่านซ้ำเมื่อพลาด | cv2 |
 | `overlay.py` | วาดจุด, ชื่อท่า, สถานะ pause | cv2 |
 | `app.py` | ประกอบทุกส่วน, ลูปหลัก, ปุ่ม Esc/P/C | ทั้งหมด |
+| `cv_landmarks.py` | สำรองสำหรับ CPU ไม่มี AVX: อ่านโมเดล .tflite จากไฟล์ .task ด้วย `cv2.dnn.readNetFromTFLite`, ทำกราฟของ MediaPipe เอง (SSD anchors + weighted NMS, ROI หมุนตามมือ/หน้า, ติดตามจากจุดของเฟรมก่อน) | cv2, numpy |
+| `detector.choose_backend` / `make_detector` | `auto` = mediapipe ถ้า CPU มี AVX หรือไม่รู้, OpenCV ถ้าไม่มี (`platform_support.cpu_has_avx`); `--backend`, env `GESTURECTL_BACKEND` | – |
 | `platform_support.py` | ส่วนต่างของ Windows/macOS/Linux: no-activate, DPI, backend กล้อง, ฟอนต์ไทย, คำเตือน | ctypes / Tk |
 | `x11_typer.py` | พิมพ์ Unicode (ไทย) บน X11 ผ่าน XTest | python-xlib (มากับ pynput) |
 | `pipeline.py` | เฟรม → จุดสังเกต → คำสั่ง, pause, shutdown (ไม่มี GUI) | controls, output |

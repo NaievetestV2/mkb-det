@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 import cv2  # noqa: E402
 
 from gesturectl.config import Config  # noqa: E402
-from gesturectl.detector import AirDetector, LandmarkDetector  # noqa: E402
+from gesturectl.detector import make_detector  # noqa: E402
 from gesturectl.pipeline import make_controller  # noqa: E402
 
 
@@ -63,15 +63,14 @@ def main(argv=None) -> int:
     ap.add_argument("--seconds", type=float, default=20)
     ap.add_argument("--warmup", type=int, default=5)
     ap.add_argument("--models", default=str(ROOT / "models"))
+    ap.add_argument("--backend", default="auto", choices=("auto", "mediapipe", "opencv"))
     args = ap.parse_args(argv)
 
     cfg = Config()
     control = make_controller(args.mode, cfg)
     times, found = [], 0
     t_start = time.perf_counter()
-    det_ctx = (AirDetector(args.models) if args.mode in ("air", "game", "gamepad")
-               else LandmarkDetector(args.mode, args.models))
-    with det_ctx as det:
+    with make_detector(args.mode, args.models, args.backend) as det:
         for i, (_, frame) in enumerate(frames_from(args)):
             t0 = time.perf_counter()
             pts = det.detect(frame, t0)
@@ -87,6 +86,7 @@ def main(argv=None) -> int:
     times.sort()
     print(f"machine: {platform.platform()} | {platform.processor() or platform.machine()} | "
           f"python {platform.python_version()}")
+    print(f"backend: {type(det).__name__}")
     print(f"mode {args.mode}: {len(times)} frames measured (after {args.warmup} warm-up), "
           f"landmarks found in {found}")
     print(f"per frame ms: mean {statistics.mean(times):.1f}  median {statistics.median(times):.1f}  "

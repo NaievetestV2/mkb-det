@@ -35,6 +35,8 @@ python tools/download_models.py
 | **macOS** | System Settings → Privacy & Security → อนุญาต Terminal (หรือ Python) ทั้ง **Camera** และ **Accessibility** แล้วเปิด Terminal ใหม่ — ถ้าไม่อนุญาต Accessibility เมาส์จะไม่ขยับ |
 | **Linux** | ต้องใช้ session แบบ **X11/Xorg** (pynput ควบคุมแอปบน Wayland ไม่ได้ — เลือก "Ubuntu on Xorg" ที่หน้า login) · ติดตั้ง Tk: `sudo apt install python3-tk` · ฟอนต์ไทย: `sudo apt install fonts-thai-tlwg` หรือ `fonts-noto` · ถ้าเปิดกล้องไม่ได้: `sudo usermod -aG video $USER` แล้ว logout |
 
+> **CPU ที่ไม่มี AVX** (เช่น Pentium/Celeron รุ่นเก่า): แพ็กเกจ mediapipe ใช้ไม่ได้ (ล่มด้วย `FATAL ERROR: This binary was compiled with avx enabled`) โปรแกรมจะตรวจ CPU แล้ว**สลับไปใช้ตัวตรวจจับ OpenCV เอง** (ใช้ไฟล์โมเดลชุดเดียวกัน) จะเห็นข้อความ `landmarks: OpenCV backend` — บังคับเลือกได้ด้วย `--backend opencv` หรือ `--backend mediapipe`
+
 > อย่าติดตั้ง `opencv-python` เพิ่ม — mediapipe ติดตั้ง `opencv-contrib-python` ให้แล้ว ถ้ามีทั้งสองแพ็กเกจจะเขียนทับโฟลเดอร์ `cv2` กัน
 
 ## 2. ใช้งาน
@@ -236,7 +238,9 @@ python main.py hand --dry-run                            # นับคำสั
 | `model file not found` | `python tools/download_models.py` |
 | `cannot open camera index 0` | ปิดโปรแกรมอื่นที่ใช้กล้อง, ลอง `--camera 1`, macOS: อนุญาต Camera |
 | เคอร์เซอร์ไม่ขยับ (macOS) | อนุญาต Accessibility แล้วเปิด Terminal ใหม่ |
-| เคอร์เซอร์ไม่ขยับ (Linux) | ต้องเป็น X11 ไม่ใช่ Wayland (`echo $XDG_SESSION_TYPE`) |
+| เคอร์เซอร์ไม่ขยับ (Linux) | ต้องเป็น X11 ไม่ใช่ Wayland (`echo $XDG_SESSION_TYPE` ต้องได้ `x11`) — คำเตือน Wayland จะขึ้นเฉพาะเมื่อ X server เป็น XWayland จริง |
+| `FATAL ERROR: This binary was compiled with avx enabled ...` / `Illegal instruction` | CPU ไม่มี AVX (`grep -c -w avx /proc/cpuinfo` ได้ 0) — อัปเดตโค้ด (`git pull`) แล้วรันใหม่ โปรแกรมจะใช้ตัวตรวจจับ OpenCV เอง หรือใส่ `--backend opencv` |
+| `ModuleNotFoundError: No module named 'numpy'` | ยังไม่ได้เปิด venv: `source .venv/bin/activate` (Windows: `.venv\Scripts\activate`) |
 | ตำแหน่งเคอร์เซอร์เพี้ยน (Windows ตั้ง scale 125–150 %) | โปรแกรมเปิด DPI awareness ให้แล้ว ถ้ายังเพี้ยนให้แจ้งค่าการตั้ง scale |
 | พิมพ์ไทยบน Linux แล้วตัวอักษรผิด | ใช้ตัวพิมพ์ X11 ในตัวโปรแกรมอยู่แล้ว ถ้าเห็นคำเตือน `X11 Unicode typer unavailable` ให้แจ้ง |
 | ปุ่มคีย์บอร์ดแสดงเป็นสี่เหลี่ยม | ติดตั้งฟอนต์ไทย (ดูหัวข้อ 1) |
@@ -258,7 +262,8 @@ gesturectl/
   output.py                  Executor + PynputBackend / RecordingBackend
   x11_typer.py               พิมพ์ภาษาไทยบน Linux/X11 ให้ถูกต้อง
   platform_support.py        ส่วนต่างของ Windows / macOS / Linux
-  detector.py, camera.py     MediaPipe, เว็บแคม
+  detector.py, camera.py     MediaPipe, เว็บแคม, เลือก backend
+  cv_landmarks.py            ตัวตรวจจับมือ/หน้าด้วย OpenCV DNN สำหรับ CPU ที่ไม่มี AVX
   pipeline.py                เฟรม → จุดสังเกต → คำสั่ง (ไม่มี GUI ทดสอบได้)
   overlay.py, app.py         ภาพพรีวิว + ลูปหลัก (Tk)
   -- โหมด air --

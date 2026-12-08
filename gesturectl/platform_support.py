@@ -98,22 +98,76 @@ def camera_backends() -> list[int]:
     return [cv2.CAP_V4L2, cv2.CAP_ANY]
 
 
+def x_server_is_xwayland(display: str | None = None) -> bool | None:
+    """True if the X server is XWayland (i.e. really a Wayland session), False if it is a
+    real X server, None if we cannot tell (no X server, no python-xlib)."""
+    try:
+        from Xlib import display as xdisplay
+        d = xdisplay.Display(display)
+        try:
+            return "XWAYLAND" in d.list_extensions()
+        finally:
+            d.close()
+    except Exception:
+        return None
+
+
 def environment_warnings(environ: dict[str, str] | None = None,
-                         os_name: str | None = None) -> list[str]:
+                         os_name: str | None = None,
+                         xwayland: bool | None | str = "detect") -> list[str]:
     """Problems we can detect before starting; shown to the user, never fatal.
 
-    `environ` and `os_name` ("win" / "mac" / "linux") are injectable for tests.
+    `environ`, `os_name` ("win" / "mac" / "linux") and `xwayland` are injectable for tests.
+    XDG_SESSION_TYPE alone can be wrong, so on Linux the X server itself is asked
+    whether it is XWayland; the variable is only used when that cannot be checked.
     """
     env = os.environ if environ is None else environ
     name = os_name or os_key()
     notes: list[str] = []
     if name == "linux":
-        if env.get("XDG_SESSION_TYPE", "").lower() == "wayland":
-            notes.append("Wayland session detected: pynput cannot move the mouse or type into "
-                         "native Wayland apps. Log in with an 'Xorg' / 'X11' session instead.")
+        session = env.get("XDG_SESSION_TYPE", "").lower()
+        if xwayland == "detect":
+            xwayland = x_server_is_xwayland(env.get("DISPLAY")) if env.get("DISPLAY") else None
+        wayland = xwayland if xwayland is not None else session == "wayland"
+        if wayland:
+            why = ("the X server is XWayland" if xwayland
+                   else f"XDG_SESSION_TYPE={session}")
+            notes.append(f"Wayland session detected ({why}): pynput cannot move the mouse or "
+                         "type into native Wayland apps. At the login screen pick 'Ubuntu on "
+                         "Xorg' (gear icon) and check with:  echo $XDG_SESSION_TYPE  -> x11")
         elif not env.get("DISPLAY"):
             notes.append("DISPLAY is not set: no X server to control (use --dry-run for testing).")
     elif name == "mac":
         notes.append("macOS: allow this terminal/Python in System Settings > Privacy & Security "
                      "> Camera AND > Accessibility, then restart it, or the mouse will not move.")
     return notes
+
+
+def cpu_has_avx(cpuinfo: str | None = None) -> bool | None:
+    """Can this CPU run the mediapipe wheels (built with AVX)? None = could not tell.
+
+    Pentium / Celeron / Atom laptops often lack AVX; mediapipe then dies with
+    "Illegal instruction" on import, which cannot be caught - so check first.
+    """
+    import platform
+    machine = platform.machine().lower()
+    if machine in ("arm64", "aarch64"):
+        return True                                   # ARM wheels do not need AVX
+    try:
+        if cpuinfo is not None or IS_LINUX:
+            text = cpuinfo if cpuinfo is not None else open("/proc/cpuinfo", encoding="utf-8").read()
+            flags = next((line.split(":", 1)[1].split() for line in text.splitlines()
+                          if line.startswith("flags")), None)
+            return None if flags is None else "avx" in flags
+        if IS_WINDOWS:
+            import ctypes
+            PF_AVX_INSTRUCTIONS_AVAILABLE = 39
+            return bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE))
+        if IS_MACOS:
+            import subprocess
+            out = subprocess.run(["sysctl", "-n", "hw.optional.avx1_0"], capture_output=True,
+                                 text=True, timeout=5).stdout.strip()
+            return out == "1" if out else None
+    except Exception:
+        return None
+    return None

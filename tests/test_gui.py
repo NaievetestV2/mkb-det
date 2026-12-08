@@ -308,3 +308,8 @@ def test_global_hotkey_process_sees_real_f8_and_f9(pynput_backend):
         assert "pause" in got and got[-1] == "recalibrate"
     finally:
         hk.stop()
+
+
+def test_xvfb_is_not_xwayland():
+    from gesturectl import platform_support as plat
+    assert plat.x_server_is_xwayland() is False

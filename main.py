@@ -35,6 +35,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--write-config", type=Path, metavar="FILE",
                    help="write the default config to FILE and exit")
     p.add_argument("--models", type=Path, default=ROOT / "models", help="folder with .task models")
+    p.add_argument("--backend", choices=("auto", "mediapipe", "opencv"), default="auto",
+                   help="landmark engine: auto = mediapipe, or opencv when the CPU has no AVX")
     p.add_argument("--dry-run", action="store_true",
                    help="do not control the real mouse/keyboard; print the commands instead")
     p.add_argument("--no-preview", action="store_true", help="hide the camera image")
@@ -73,7 +75,7 @@ def main(argv=None) -> int:
     plat.enable_dpi_awareness()          # before any Tk window (Windows only)
 
     from gesturectl.camera import Camera, CameraError
-    from gesturectl.detector import AirDetector, LandmarkDetector, ModelMissingError
+    from gesturectl.detector import ModelMissingError, choose_backend, make_detector
     from gesturectl.output import PynputBackend, RecordingBackend
 
     control = None
@@ -95,10 +97,11 @@ def main(argv=None) -> int:
         except GamepadUnavailable as exc:
             print(exc, file=sys.stderr)
             return 2
+    backend_name = choose_backend(args.backend)
+    if backend_name == "opencv":
+        print("landmarks: OpenCV backend (this CPU has no AVX, or --backend opencv)")
     try:
-        detector = (AirDetector(args.models, cfg.swap_hands)
-                    if args.mode in ("air", "game", "gamepad")
-                    else LandmarkDetector(args.mode, args.models))
+        detector = make_detector(args.mode, args.models, backend_name, cfg.swap_hands)
     except ModelMissingError as exc:
         print(exc, file=sys.stderr)
         return 2

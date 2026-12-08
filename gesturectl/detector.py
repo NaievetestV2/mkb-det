@@ -167,3 +167,89 @@ class AirDetector:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+
+# --- OpenCV backend (CPUs without AVX) ---------------------------------------------------
+BACKENDS = ("auto", "mediapipe", "opencv")
+
+
+def choose_backend(requested: str = "auto", has_avx: bool | None = "detect") -> str:
+    """'mediapipe' unless the CPU certainly lacks AVX (then 'opencv'). Override with
+    --backend or the GESTURECTL_BACKEND environment variable."""
+    import os
+    requested = os.environ.get("GESTURECTL_BACKEND", requested) if requested == "auto" else requested
+    if requested not in BACKENDS:
+        raise ValueError(f"backend must be one of {', '.join(BACKENDS)}, got {requested!r}")
+    if requested != "auto":
+        return requested
+    if has_avx == "detect":
+        from .platform_support import cpu_has_avx
+        has_avx = cpu_has_avx()
+    return "opencv" if has_avx is False else "mediapipe"
+
+
+class CvLandmarkDetector:
+    """Same interface as LandmarkDetector, using cv_landmarks (no mediapipe import)."""
+
+    def __init__(self, mode: str, models_dir: str | Path = "models"):
+        from .cv_landmarks import FaceTracker, HandTracker
+        self.mode = mode
+        path = model_path(mode, models_dir)
+        self._tracker = HandTracker(path, max_hands=1) if mode == "hand" else FaceTracker(path)
+
+    def detect(self, frame_bgr, t: float) -> list[tuple[float, float]] | None:
+        import cv2
+        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+        if self.mode == "hand":
+            hands = self._tracker.process(rgb)
+            return [tuple(map(float, p)) for p in hands[0].points] if hands else None
+        pts = self._tracker.process(rgb)
+        return [tuple(map(float, p)) for p in pts] if pts is not None else None
+
+    def close(self) -> None:
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+class CvAirDetector:
+    """Same interface as AirDetector (two hands + face), using cv_landmarks."""
+
+    mode = "air"
+
+    def __init__(self, models_dir: str | Path = "models", swap_hands: bool = False):
+        from .cv_landmarks import FaceTracker, HandTracker
+        self.swap_hands = swap_hands
+        self._hands = HandTracker(model_path("hand", models_dir), max_hands=2)
+        self._face = FaceTracker(model_path("face", models_dir))
+
+    def detect(self, frame_bgr, t: float) -> AirObservation:
+        import cv2
+        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+        found = [(h.label, [tuple(map(float, p)) for p in h.points])
+                 for h in self._hands.process(rgb)]
+        face = self._face.process(rgb)
+        return AirObservation(face=[tuple(map(float, p)) for p in face] if face is not None else None,
+                              hands=assign_hands(found, self.swap_hands))
+
+    def close(self) -> None:
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+def make_detector(mode: str, models_dir: str | Path = "models", backend: str = "auto",
+                  swap_hands: bool = False):
+    """The right detector for the mode ('hand', 'face' or a two-hand mode) and CPU."""
+    two_hands = mode in ("air", "game", "gamepad")
+    if choose_backend(backend) == "opencv":
+        return CvAirDetector(models_dir, swap_hands) if two_hands else CvLandmarkDetector(mode, models_dir)
+    return AirDetector(models_dir, swap_hands) if two_hands else LandmarkDetector(mode, models_dir)

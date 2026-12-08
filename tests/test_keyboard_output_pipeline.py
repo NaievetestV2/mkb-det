@@ -177,6 +177,21 @@ def test_make_controller_rejects_unknown_mode():
         make_controller("feet", Config())
 
 
+@pytest.mark.parametrize("session, xwayland, warned", [
+    ("wayland", False, False),     # variable says Wayland, but the X server is a real one
+    ("x11", True, True),           # the X server is XWayland whatever the variable says
+    ("wayland", True, True),
+    ("x11", False, False)])
+def test_wayland_check_trusts_the_x_server(session, xwayland, warned):
+    notes = plat.environment_warnings({"XDG_SESSION_TYPE": session, "DISPLAY": ":0"}, "linux",
+                                      xwayland=xwayland)
+    assert bool(notes) is warned
+
+
+def test_x_server_check_without_server_is_unknown():
+    assert plat.x_server_is_xwayland(":987") is None
+
+
 # --- platform helpers ---------------------------------------------------------
 def test_thai_font_choice_and_fallback():
     key = plat.os_key()
@@ -193,7 +208,7 @@ def test_thai_font_choice_and_fallback():
     ({}, "win", None),
 ])
 def test_environment_warnings(env, os_name, expect):
-    notes = plat.environment_warnings(env, os_name)
+    notes = plat.environment_warnings(env, os_name, xwayland=None)   # X server not asked
     if expect is None:
         assert notes == []
     else:
