@@ -1,0 +1,10 @@
+# Proxy accuracy of the air-writing recognizer - leave-one-font-out, seed 0, 2026-12-08
+# NOT real air-writing data: glyph skeletons of a held-out font, distorted (rotation, shear, scale, 2% tremor).
+# Command: python tools/eval_recognizer.py   (container CPU, Python 3.13)
+
+en: 234 queries, 9 fonts (leave-one-out) | top-1 85.9%  top-3 97.4% | median 26 ms/character
+   most common mistakes (true->guess x count): i->j x4, l->j x4, o->c x2, f->l x2, n->p x2, o->g x1, a->c x1, g->q x1, b->k x1, d->q x1
+num: 90 queries, 9 fonts (leave-one-out) | top-1 92.2%  top-3 98.9% | median 9 ms/character
+   most common mistakes (true->guess x count): 2->1 x1, 7->1 x1, 9->7 x1, 6->0 x1, 8->0 x1, 8->6 x1, 3->2 x1
+th: 726 queries, 11 fonts (leave-one-out) | top-1 72.7%  top-3 88.8% | median 85 ms/character
+   most common mistakes (true->guess x count): ่->เ x7, ฯ->ๆ x5, ฬ->ฟ x5, ไ->ใ x4, ื->ี x4, ู->ั x4, ก->ฤ x3, ต->ด x3, ี->ิ x3, ้->ั x3

@@ -1,0 +1,269 @@
+"""Air mode (user-requested extension; the report has only hand and face modes).
+
+* Face   - moves the mouse and clicks, exactly as face mode (head turn, winks).
+* Writing hand (right by default) - the index fingertip is a pen: index finger
+  out = pen down, any other pose = pen up. A letter is recognised when no ink
+  has been added for `commit_gap` seconds, then typed (English, Thai or digits).
+  With no unfinished letter, its other poses type punctuation.
+* Other hand - poses hold keys (Shift, Ctrl, Alt, Backspace, Enter, ...) for as
+  long as the pose is held, so they combine with writing: hold the Ctrl pose and
+  write 'c' = Ctrl+C. It also switches language/digits and fixes a misread letter.
+
+A pose must be held `pose_hold` seconds before it acts; keys are released the
+moment the pose changes, the hand leaves the image, or the program pauses/exits.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Sequence
+
+from .air_keymap import action_keys
+from .charsets import CHARSETS, LANGUAGES
+from .commands import Command, KeyDown, KeyUp, Tap, TypeText
+from .config import Config
+from .detector import AirObservation
+from .face_control import FaceControl
+from .filters import OneEuro
+from .geometry import INDEX_TIP, Point
+from .hand_pose import classify_pose
+from .keys import MODIFIERS
+from .recognizer import Match, Recognizer, to_cloud
+from .timing import Debouncer
+
+EVENTS = ("lang", "num", "fix")
+
+
+class PoseKeys:
+    """One hand's pose stream -> key holds and one-shot actions."""
+
+    def __init__(self, keymap: dict[str, str], hold: float):
+        self.keymap, self.hold = keymap, hold
+        self.pose: str | None = None
+        self.since = 0.0
+        self.fired = False
+        self.held: list[str] = []
+
+    def action(self, pose: str | None) -> str:
+        return self.keymap.get(pose, "rest") if pose else "rest"
+
+    def release(self) -> list[Command]:
+        out: list[Command] = [KeyUp(k) for k in reversed(self.held)]
+        self.held, self.fired = [], False
+        return out
+
+    def update(self, pose: str | None, t: float, armed: bool = True
+               ) -> tuple[list[Command], list[str]]:
+        """Returns (key commands, one-shot actions such as 'lang' or 'text:.')."""
+        out: list[Command] = []
+        if pose != self.pose:
+            out += self.release()
+            self.pose, self.since = pose, t
+        if not armed:
+            if not self.fired:
+                self.since = t          # the hold time only counts while armed
+            return out, []
+        action = self.action(pose)
+        if self.fired or action in ("rest", "pen") or t - self.since < self.hold:
+            return out, []
+        self.fired = True
+        if action.startswith("key:"):
+            self.held = action_keys(action)
+            return out + [KeyDown(k) for k in self.held], []
+        return out, [action]
+
+
+@dataclass
+class LastWrite:
+    candidates: list[str]
+    index: int
+    typed: str
+
+
+class AirControl:
+    def __init__(self, cfg: Config, recognizer: Recognizer, teach: str = "",
+                 on_teach=None):
+        self.cfg, self.recognizer = cfg, recognizer
+        self.face = FaceControl(cfg)
+        self.writing_side = cfg.writing_hand
+        self.other_side = "left" if cfg.writing_hand == "right" else "right"
+        self.writer = PoseKeys(cfg.writing_poses, cfg.pose_hold)
+        self.other = PoseKeys(cfg.other_poses, cfg.pose_hold)
+        self.writer_pose: Debouncer[str | None] = Debouncer(None, cfg.stable_frames)
+        self.other_pose: Debouncer[str | None] = Debouncer(None, cfg.stable_frames)
+        self.charset = cfg.charset
+        self.language = cfg.charset if cfg.charset in LANGUAGES else LANGUAGES[0]
+        self.strokes: list[list[Point]] = []     # camera-pixel coordinates (unmirrored)
+        self.pen = False
+        self.last_ink_t = 0.0
+        self.fx = OneEuro(cfg.min_cutoff * 2, cfg.beta, cfg.d_cutoff)
+        self.fy = OneEuro(cfg.min_cutoff * 2, cfg.beta, cfg.d_cutoff)
+        self.last: LastWrite | None = None
+        self.message = ""                        # human-readable, may contain Thai
+        self.teach_queue = list(teach)
+        self.on_teach = on_teach                 # called after each taught character
+        self.last_matches: list[Match] = []
+        if self.teach_queue:
+            self.message = f"teach mode - write {self.teach_queue[0]}"
+
+    # --- helpers ---------------------------------------------------------------
+    @property
+    def gesture(self) -> str:
+        return f"write {self.writer_pose.value or '-'} | other {self.other_pose.value or '-'}"
+
+    @property
+    def held_keys(self) -> list[str]:
+        return self.other.held + self.writer.held
+
+    def _modifiers(self) -> list[str]:
+        return [k for k in self.held_keys if k in MODIFIERS]
+
+    def _type(self, text: str) -> list[Command]:
+        """Type text exactly: lift held modifiers around it so Shift does not turn '.' into '>'."""
+        mods = self._modifiers()
+        return [KeyUp(k) for k in mods] + [TypeText(text)] + [KeyDown(k) for k in mods]
+
+    def _emit_char(self, ch: str) -> tuple[list[Command], str]:
+        """Commands for a written character, and the text it put on screen."""
+        mods = self._modifiers()
+        if any(m != "shift" for m in mods) and ch.isascii():
+            return [Tap(ch)], ""                 # shortcut: Ctrl/Alt/Cmd (+Shift) + key
+        if "shift" in mods and ch.isascii():
+            ch = ch.upper()
+        return self._type(ch), ch
+
+    # --- events ----------------------------------------------------------------
+    def _event(self, action: str) -> list[Command]:
+        if action == "lang":
+            i = LANGUAGES.index(self.language)
+            self.language = LANGUAGES[(i + 1) % len(LANGUAGES)]
+            self.charset = self.language
+            self.message = f"language: {self.language}"
+            return []
+        if action == "num":
+            self.charset = self.language if self.charset == "num" else "num"
+            self.message = f"writing: {self.charset}"
+            return []
+        if action == "fix":
+            return self._fix()
+        if action.startswith("text:"):
+            self.last = None
+            return self._type(action[5:])
+        raise ValueError(action)
+
+    def _fix(self) -> list[Command]:
+        """Swap the last written character for the next candidate (cycles through top 3)."""
+        if not self.last or len(self.last.candidates) < 2:
+            self.message = "nothing to fix"
+            return []
+        last = self.last
+        last.index = (last.index + 1) % len(last.candidates)
+        out: list[Command] = [Tap("backspace")] * len(last.typed)
+        cmds, typed = self._emit_char(last.candidates[last.index])
+        last.typed = typed
+        self.message = f"fixed -> {last.candidates[last.index]}"
+        return out + cmds
+
+    # --- writing -----------------------------------------------------------------
+    def _mirrored_strokes(self, size: tuple[int, int]) -> list[list[Point]]:
+        """What the user sees in the mirrored preview: flip x."""
+        return [[(size[0] - x, y) for x, y in s] for s in self.strokes if s]
+
+    def _commit(self, size: tuple[int, int]) -> list[Command]:
+        strokes = self._mirrored_strokes(size)
+        self.strokes = []
+        pts = [p for s in strokes for p in s]
+        if not pts:
+            return []
+        span = max(max(x for x, _ in pts) - min(x for x, _ in pts),
+                   max(y for _, y in pts) - min(y for _, y in pts))
+        if span < self.cfg.min_ink * size[1]:
+            self.message = "too small - ignored"
+            return []
+        if self.teach_queue:
+            return self._teach(strokes)
+        matches = self.recognizer.recognize(strokes, self.charset, top=3)
+        self.last_matches = matches
+        if not matches:
+            self.message = f"no templates for '{self.charset}'"
+            return []
+        cmds, typed = self._emit_char(matches[0].label)
+        self.last = LastWrite([m.label for m in matches], 0, typed)
+        self.message = "read: " + "  ".join(f"{m.label} ({m.distance:.2f})" for m in matches)
+        return cmds
+
+    def _teach(self, strokes) -> list[Command]:
+        ch = self.teach_queue.pop(0)
+        charset = self.charset
+        if charset in CHARSETS and ch not in CHARSETS[charset]:   # e.g. teaching digits while in 'en'
+            charset = next((cs for cs, chars in CHARSETS.items() if ch in chars), charset)
+        cloud = to_cloud(strokes, self.recognizer.n)
+        self.recognizer.add(charset, ch, cloud)
+        if self.on_teach:
+            self.on_teach(charset, ch, cloud)
+        nxt = f" - now write {self.teach_queue[0]}" if self.teach_queue else " - done"
+        self.message = f"learned {ch}{nxt}"
+        return []
+
+    def _write(self, p: Sequence[Point] | None, size: tuple[int, int], t: float) -> list[Command]:
+        raw = classify_pose(p, self.cfg.thumb_out) if p else None
+        pose = self.writer_pose.update(raw)
+        # pen down needs the debounced pose; pen up follows the raw pose at once, so a
+        # curling finger does not leave a hook at the end of every stroke
+        pen = (p is not None and self.writer.action(pose) == "pen"
+               and self.writer.action(raw) == "pen")
+        if pen:
+            x, y = p[INDEX_TIP]
+            pt = (self.fx(x, t), self.fy(y, t))
+            if not self.pen:
+                self.strokes.append([])
+            self.strokes[-1].append(pt)
+            self.last_ink_t = t
+        elif self.pen:
+            self.fx.reset()
+            self.fy.reset()
+        self.pen = pen
+        out, events = self.writer.update(pose, t, armed=not self.strokes)
+        if self.strokes and not pen and t - self.last_ink_t >= self.cfg.commit_gap:
+            out += self._commit(size)
+            self.writer.fired = True      # the pen-up pose used while writing must change first
+        for e in events:
+            out += self._event(e)
+        return out
+
+    # --- main entry ----------------------------------------------------------------
+    def update(self, obs: AirObservation | None, size: tuple[int, int], t: float) -> list[Command]:
+        obs = obs or AirObservation()
+        out = self.face.update(obs.face, size, t)
+        other = obs.hands.get(self.other_side)
+        pose = self.other_pose.update(classify_pose(other, self.cfg.thumb_out) if other else None)
+        cmds, events = self.other.update(pose, t)
+        out += cmds
+        if any(isinstance(c, KeyDown) and c.key not in MODIFIERS for c in cmds):
+            self.last = None                     # a real key moved the text cursor: no fixing
+        for e in events:
+            out += self._event(e)
+        out += self._write(obs.hands.get(self.writing_side), size, t)
+        return out
+
+    def finish(self) -> list[Command]:
+        """Release every held key and drop unfinished ink (pause / exit)."""
+        self.strokes, self.pen = [], False
+        out = self.other.release() + self.writer.release()
+        self.writer_pose.force(None)
+        self.other_pose.force(None)
+        self.writer.pose = self.other.pose = None
+        return out + self.face.finish()
+
+    def status(self) -> list[str]:
+        """ASCII lines for the preview overlay."""
+        ink = f"ink {len(self.strokes)} stroke(s)" if self.strokes else "no ink"
+        lines = [f"mode: air   write: {self.charset}   pen {'DOWN' if self.pen else 'up'}   {ink}",
+                 f"{self.writing_side} hand: {self.writer_pose.value or '-'}   "
+                 f"{self.other_side} hand: {self.other_pose.value or '-'}"
+                 f" -> {self.other.action(self.other_pose.value)}",
+                 f"face: {self.face.gesture}"]
+        if self.held_keys:
+            lines.append("HELD: " + " + ".join(self.held_keys))
+        if self.teach_queue:
+            lines.append(f"TEACH: {len(self.teach_queue)} character(s) left")
+        return lines

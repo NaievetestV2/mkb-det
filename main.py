@@ -2,6 +2,8 @@
 
     python main.py hand            # hand mode
     python main.py face            # face mode
+    python main.py air             # air mode: face = mouse, write letters in the air, poses = keys
+    python main.py air --teach กขค # draw these characters once each to teach your handwriting
     python main.py hand --dry-run  # print commands instead of moving the mouse
     python main.py --help
 
@@ -22,7 +24,7 @@ ROOT = Path(__file__).resolve().parent
 
 def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Control the computer with hand or face gestures.")
-    p.add_argument("mode", nargs="?", default="hand", choices=("hand", "face"))
+    p.add_argument("mode", nargs="?", default="hand", choices=("hand", "face", "air"))
     p.add_argument("--camera", type=int, default=0, help="webcam index (default 0)")
     p.add_argument("--width", type=int, default=640)
     p.add_argument("--height", type=int, default=480)
@@ -33,6 +35,13 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--dry-run", action="store_true",
                    help="do not control the real mouse/keyboard; print the commands instead")
     p.add_argument("--no-preview", action="store_true", help="hide the camera image")
+    air = p.add_argument_group("air mode")
+    air.add_argument("--lang", choices=("en", "th", "num"), help="language written at start")
+    air.add_argument("--writing-hand", choices=("right", "left"), help="hand that writes")
+    air.add_argument("--teach", metavar="CHARS", default="",
+                     help="learn your handwriting: write each of CHARS once, in order")
+    air.add_argument("--user-templates", type=Path, default=ROOT / "user_templates.json",
+                     metavar="FILE", help="your taught characters (default: %(default)s)")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return p.parse_args(argv)
 
@@ -45,6 +54,13 @@ def main(argv=None) -> int:
         return 0
     try:
         cfg = Config.load(args.config) if args.config else Config()
+        if args.lang:
+            cfg.charset = args.lang
+        if args.writing_hand:
+            cfg.writing_hand = args.writing_hand
+        args.teach = "".join(args.teach.split())        # "ก ข ค" works too
+        if args.teach and args.mode != "air":
+            raise ValueError("--teach only works in air mode")
     except (OSError, ValueError) as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
@@ -54,11 +70,23 @@ def main(argv=None) -> int:
     plat.enable_dpi_awareness()          # before any Tk window (Windows only)
 
     from gesturectl.camera import Camera, CameraError
-    from gesturectl.detector import LandmarkDetector, ModelMissingError
+    from gesturectl.detector import AirDetector, LandmarkDetector, ModelMissingError
     from gesturectl.output import PynputBackend, RecordingBackend
 
+    control = None
+    if args.mode == "air":
+        from gesturectl.pipeline import make_controller
+        from gesturectl.recognizer import append_template
+        try:
+            control = make_controller(
+                "air", cfg, user_templates=args.user_templates, teach=args.teach,
+                on_teach=lambda cs, ch, cloud: append_template(args.user_templates, cs, ch, cloud))
+        except (OSError, ValueError) as exc:
+            print(f"template error: {exc}", file=sys.stderr)
+            return 2
     try:
-        detector = LandmarkDetector(args.mode, args.models)
+        detector = (AirDetector(args.models, cfg.swap_hands) if args.mode == "air"
+                    else LandmarkDetector(args.mode, args.models))
     except ModelMissingError as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -72,7 +100,8 @@ def main(argv=None) -> int:
     try:
         backend = RecordingBackend(echo=print) if args.dry_run else PynputBackend()
         from gesturectl.app import App
-        app = App(args.mode, cfg, backend, camera, detector, preview=not args.no_preview)
+        app = App(args.mode, cfg, backend, camera, detector, preview=not args.no_preview,
+                  control=control)
     except Exception:
         camera.release()
         detector.close()

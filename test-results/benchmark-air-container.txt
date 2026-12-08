@@ -1,0 +1,4 @@
+machine: Linux-6.18.44-fc-v1362-x86_64-with-glibc2.39 | x86_64 | python 3.13.18
+mode air: 95 frames measured (after 5 warm-up), landmarks found in 95
+per frame ms: mean 37.5  median 36.3  p95 50.3  max 63.1
+processing-only rate: 26.7 frames/s

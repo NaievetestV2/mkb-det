@@ -8,9 +8,11 @@ from __future__ import annotations
 import sys
 from typing import Callable, Protocol
 
-from .commands import Click, Command, Move, Press, Release, Scroll, ToggleKeyboard
+from .commands import (Click, Command, KeyDown, KeyUp, Move, Press, Release, Scroll, Tap,
+                       ToggleKeyboard, TypeText)
 from .config import Config
 from .filters import OneEuro
+from .keys import KEY_NAMES, MODIFIERS, is_valid_key  # noqa: F401  (re-exported)
 
 SPECIAL_KEYS = ("space", "backspace", "enter")
 
@@ -23,6 +25,8 @@ class Backend(Protocol):
     def scroll(self, dy: int) -> None: ...
     def type_text(self, text: str) -> None: ...
     def tap(self, key: str) -> None: ...
+    def key_down(self, key: str) -> None: ...
+    def key_up(self, key: str) -> None: ...
 
 
 class PynputBackend:
@@ -33,8 +37,8 @@ class PynputBackend:
         self._mouse = mouse.Controller()
         self._kb = keyboard.Controller()
         self._buttons = {"left": mouse.Button.left, "right": mouse.Button.right}
-        self._keys = {"space": keyboard.Key.space, "backspace": keyboard.Key.backspace,
-                      "enter": keyboard.Key.enter}
+        self._keys = {name: getattr(keyboard.Key, name) for name in KEY_NAMES
+                      if hasattr(keyboard.Key, name)}
         self._x11 = None
         if sys.platform.startswith("linux"):
             try:   # pynput garbles Thai on X11 (see x11_typer.py); use our XTest typer for non-ASCII
@@ -65,8 +69,21 @@ class PynputBackend:
             else:
                 self._kb.type(ch)
 
+    def _key(self, key: str):
+        if key in self._keys:
+            return self._keys[key]
+        if len(key) == 1:
+            return key                   # pynput presses the key that produces this character
+        raise ValueError(f"key not available on this system: {key!r}")
+
     def tap(self, key: str) -> None:
-        self._kb.tap(self._keys[key])
+        self._kb.tap(self._key(key))
+
+    def key_down(self, key: str) -> None:
+        self._kb.press(self._key(key))
+
+    def key_up(self, key: str) -> None:
+        self._kb.release(self._key(key))
 
 
 class RecordingBackend:
@@ -88,6 +105,8 @@ class RecordingBackend:
     def scroll(self, dy): self._log("scroll", dy)
     def type_text(self, text): self._log("type", text)
     def tap(self, key): self._log("tap", key)
+    def key_down(self, key): self._log("key_down", key)
+    def key_up(self, key): self._log("key_up", key)
 
 
 class Executor:
@@ -102,6 +121,7 @@ class Executor:
         self.fy = OneEuro(cfg.min_cutoff, cfg.beta, cfg.d_cutoff)
         self.on_toggle_keyboard = on_toggle_keyboard
         self.button_down = False
+        self.held_keys: list[str] = []          # in press order, released in reverse
 
     def to_pixels(self, x: float, y: float) -> tuple[float, float]:
         cx, cy = (min(max(v, 0.0), 1.0) for v in (x, y))
@@ -124,6 +144,19 @@ class Executor:
         elif isinstance(cmd, ToggleKeyboard):
             if self.on_toggle_keyboard:
                 self.on_toggle_keyboard()
+        elif isinstance(cmd, KeyDown):
+            if cmd.key not in self.held_keys:    # never press twice: the OS would need two releases
+                self.backend.key_down(cmd.key)
+                self.held_keys.append(cmd.key)
+        elif isinstance(cmd, KeyUp):
+            if cmd.key in self.held_keys:
+                self.backend.key_up(cmd.key)
+                self.held_keys.remove(cmd.key)
+        elif isinstance(cmd, Tap):
+            self.backend.tap(cmd.key)
+        elif isinstance(cmd, TypeText):
+            if cmd.text:
+                self.backend.type_text(cmd.text)
         else:
             raise TypeError(f"unknown command {cmd!r}")
 
@@ -132,9 +165,15 @@ class Executor:
             self.execute(cmd, t)
 
     def safe_stop(self) -> None:
-        """Never leave the left button held down (exit, pause, crash)."""
+        """Never leave the left button or any key held down (exit, pause, crash)."""
         if self.button_down:
             self.backend.release()
             self.button_down = False
+        for key in reversed(self.held_keys):
+            try:
+                self.backend.key_up(key)
+            except Exception:                    # keep releasing the others
+                pass
+        self.held_keys.clear()
         self.fx.reset()
         self.fy.reset()

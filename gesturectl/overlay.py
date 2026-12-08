@@ -8,10 +8,19 @@ TEXT = (255, 255, 255)
 WARN = (0, 165, 255)
 
 
-def draw(frame, points, status_lines: list[str], paused: bool = False):
+INK = (60, 60, 255)    # red pen trail (air mode)
+
+
+def draw(frame, points, status_lines: list[str], paused: bool = False, ink=()):
     """Draw on `frame` in place, then return a mirrored copy for display."""
     for x, y in points or ():
         cv2.circle(frame, (int(x), int(y)), 2, DOT, -1)
+    for stroke in ink:
+        pts = [(int(x), int(y)) for x, y in stroke]
+        for a, b in zip(pts[:-1], pts[1:]):
+            cv2.line(frame, a, b, INK, 4, cv2.LINE_AA)
+        if len(pts) == 1:
+            cv2.circle(frame, pts[0], 4, INK, -1)
     view = cv2.flip(frame, 1)
     y = 24
     for line in status_lines:

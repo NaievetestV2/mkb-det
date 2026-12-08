@@ -176,3 +176,51 @@ def test_app_runs_and_shuts_down_cleanly_when_camera_stops():
     assert cam.released and det.closed
     assert sum(c[0] == "move" for c in rec.calls) >= 13          # 2 debounce frames
     assert any("stopping" in m for m in logs)
+
+
+# --- air mode ------------------------------------------------------------------
+def test_pynput_holds_shift_across_other_keys(root, pynput_backend):
+    """Air mode holds keys (KeyDown/KeyUp): Shift held while 'a' is tapped gives 'A'."""
+    import tkinter as tk
+    entry = tk.Entry(root)
+    entry.pack()
+    pump(root, 0.3)
+    entry.focus_force()
+    pump(root, 0.3)
+    pynput_backend.key_down("shift")
+    pynput_backend.tap("a")
+    pump(root, 0.1)
+    pynput_backend.key_up("shift")
+    pynput_backend.tap("a")
+    pump(root, 0.3)
+    assert entry.get() == "Aa"
+
+
+def test_pynput_knows_the_common_key_names(pynput_backend):
+    from gesturectl.keys import KEY_NAMES
+    common = KEY_NAMES - {"menu", "insert"}          # not on every OS
+    assert all(pynput_backend._key(k) is not None for k in common)
+    assert pynput_backend._key("x") == "x"
+
+
+class FakeAirDetector(FakeDetector):
+    def detect(self, frame, t):
+        from gesturectl.detector import AirObservation
+        return AirObservation(face=synth.face(), hands={"left": synth.pose("fist"),
+                                                        "right": synth.pose("index")})
+
+
+def test_air_app_runs_shows_info_and_releases_keys_on_exit():
+    from gesturectl.air_control import AirControl
+    from gesturectl.app import App
+    from gesturectl.recognizer import Recognizer
+    cfg = Config(camera_retries=3)
+    rec, cam, det = RecordingBackend(), FakeCamera(20), FakeAirDetector()
+    control = AirControl(cfg, Recognizer(), teach="a")
+    app = App("air", cfg, rec, cam, det, log=lambda *_: None, control=control)
+    assert app.info is not None
+    assert app.run() == 0
+    assert app.frames == 20 and cam.released and det.closed
+    assert ("key_down", "shift") in rec.calls
+    assert rec.calls[-1] == ("key_up", "shift")                 # released at shutdown
+    assert any(c[0] == "move" for c in rec.calls)               # face moved the mouse

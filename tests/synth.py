@@ -14,8 +14,12 @@ _BASE = {"index": 5, "middle": 9, "ring": 13, "pinky": 17}
 
 
 def hand(index=False, middle=False, ring=False, pinky=False, thumb_to=None,
-         offset=(0.0, 0.0), scale=1.0):
-    """Build 21 hand points. thumb_to: None, 'index' or 'middle' (pinch that fingertip)."""
+         offset=(0.0, 0.0), scale=1.0, thumb=None):
+    """Build 21 hand points. thumb_to: None, 'index' or 'middle' (pinch that fingertip).
+
+    thumb (air mode): None = default position (counts as out), True = clearly out,
+    False = tucked against the middle finger's knuckle.
+    """
     pts = [(0.0, 0.0)] * 21
     pts[0] = _WRIST
     pts[1], pts[2], pts[3], pts[4] = (290, 400), (270, 380), (255, 360), (245, 345)
@@ -28,6 +32,10 @@ def hand(index=False, middle=False, ring=False, pinky=False, thumb_to=None,
             pts[b + 1], pts[b + 2], pts[b + 3] = (x, y - 35), (x, y - 60), (x, y - 80)
         else:            # folded: tip comes back towards the wrist
             pts[b + 1], pts[b + 2], pts[b + 3] = (x, y - 30), (x, y - 10), (x, y + 10)
+    if thumb is True:
+        pts[4] = (220, 330)
+    elif thumb is False:
+        pts[3], pts[4] = (300, 360), (308, 340)         # 0.23 palm widths from P9
     if thumb_to:
         tx, ty = pts[{"index": 8, "middle": 12}[thumb_to]]
         pts[4] = (tx - 4, ty + 3)                       # 5 px from the fingertip
@@ -83,3 +91,15 @@ def run(control, frames, t0=0.0, dt=1 / 30):
 
 def flat(results):
     return [c for _, cmds in results for c in cmds]
+
+
+def pose(name: str, **kw):
+    """Air-mode pose by name, e.g. pose("index+middle"), pose("fist"), pose("thumb")."""
+    if name == "open":
+        parts = {"thumb", "index", "middle", "ring", "pinky"}
+    elif name == "fist":
+        parts = set()
+    else:
+        parts = set(name.split("+"))
+    return hand(index="index" in parts, middle="middle" in parts, ring="ring" in parts,
+                pinky="pinky" in parts, thumb="thumb" in parts, **kw)

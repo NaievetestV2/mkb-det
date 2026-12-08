@@ -3,7 +3,8 @@
 One GUI toolkit (Tk) for everything, on the main thread, so it behaves the same
 on Windows, macOS and Linux (no cv2.imshow / Tk event-loop clash).
 
-Keys in the preview window: Esc = quit, P = pause/resume, C = recalibrate face.
+Keys in the preview window: Esc = quit, P = pause/resume, C = recalibrate face
+(face and air modes).
 """
 from __future__ import annotations
 
@@ -21,16 +22,16 @@ from .virtual_keyboard import VirtualKeyboard
 
 class App:
     def __init__(self, mode: str, cfg: Config, backend: Backend, camera: Camera,
-                 detector: LandmarkDetector, preview: bool = True, log=print):
+                 detector: LandmarkDetector, preview: bool = True, log=print, control=None):
         self.cfg, self.camera, self.detector, self.log = cfg, camera, detector, log
         self.root = tk.Tk()
         self.root.title(f"Gesture Control - {mode} mode  (Esc quit, P pause"
-                        + (", C recalibrate)" if mode == "face" else ")"))
+                        + (", C recalibrate)" if mode in ("face", "air") else ")"))
         self.root.configure(bg="black")
         screen = (self.root.winfo_screenwidth(), self.root.winfo_screenheight())
         self.keyboard = VirtualKeyboard(self.root, backend)
         executor = Executor(backend, screen, cfg, on_toggle_keyboard=self.keyboard.toggle)
-        self.pipeline = Pipeline(mode, detector, executor, cfg)
+        self.pipeline = Pipeline(mode, detector, executor, cfg, control=control)
         self.preview = preview
         self.label = tk.Label(self.root, bg="black")
         if preview:
@@ -38,6 +39,14 @@ class App:
         else:
             tk.Label(self.root, text="Preview off. Esc to quit.", fg="white", bg="black",
                      padx=20, pady=10).pack()
+        self.info = None
+        if mode == "air":       # Tk can show Thai; cv2.putText on the preview cannot
+            from tkinter import font as tkfont
+
+            from .platform_support import thai_font
+            self.info = tk.Label(self.root, bg="black", fg="#22D3EE", anchor="w",
+                                 font=(thai_font(tkfont.families(self.root)), 16))
+            self.info.pack(fill="x")
         self.root.bind("<Escape>", lambda e: self.quit())
         self.root.bind("<KeyPress-p>", lambda e: self.toggle_pause())
         self.root.bind("<KeyPress-P>", lambda e: self.toggle_pause())
@@ -74,8 +83,11 @@ class App:
         result = self.pipeline.process(frame, time.monotonic() - self._t0)
         self.frames += 1
         if self.preview:
-            view = overlay.draw(frame, result.points, result.status, self.pipeline.paused)
+            view = overlay.draw(frame, result.points, result.status, self.pipeline.paused,
+                                ink=result.ink)
             self._show(view)
+        if self.info is not None and self.info.cget("text") != result.info:
+            self.info.configure(text=result.info)
         self.root.after(1, self.step)
 
     def _show(self, view_bgr) -> None:

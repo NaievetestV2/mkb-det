@@ -4,8 +4,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from .air_control import AirControl
 from .commands import Command
 from .config import Config
+from .detector import AirObservation
 from .face_control import FaceControl
 from .hand_control import HandControl, pinch_ratios
 from .output import Executor
@@ -20,20 +22,28 @@ class FrameResult:
     points: list | None
     commands: list[Command] = field(default_factory=list)
     status: list[str] = field(default_factory=list)
+    ink: list = field(default_factory=list)       # air mode: strokes in camera pixels
+    info: str = ""                                # air mode: last result (may contain Thai)
 
 
-def make_controller(mode: str, cfg: Config):
+def make_controller(mode: str, cfg: Config, **air_options):
     if mode == "hand":
         return HandControl(cfg)
     if mode == "face":
         return FaceControl(cfg)
-    raise ValueError(f"mode must be 'hand' or 'face', got {mode!r}")
+    if mode == "air":
+        from .recognizer import load_recognizer
+        recognizer = air_options.pop("recognizer", None) or load_recognizer(
+            air_options.pop("user_templates", None))
+        return AirControl(cfg, recognizer, **air_options)
+    raise ValueError(f"mode must be 'hand', 'face' or 'air', got {mode!r}")
 
 
 class Pipeline:
-    def __init__(self, mode: str, detector: Detector, executor: Executor, cfg: Config):
+    def __init__(self, mode: str, detector: Detector, executor: Executor, cfg: Config,
+                 control=None):
         self.mode, self.detector, self.executor, self.cfg = mode, detector, executor, cfg
-        self.control = make_controller(mode, cfg)
+        self.control = control or make_controller(mode, cfg)
         self.paused = False
 
     def set_paused(self, paused: bool) -> None:
@@ -45,15 +55,29 @@ class Pipeline:
     def recalibrate(self) -> None:
         if isinstance(self.control, FaceControl):
             self.control.recalibrate()
+        elif isinstance(self.control, AirControl):
+            self.control.face.recalibrate()
 
     def process(self, frame, t: float) -> FrameResult:
         h, w = frame.shape[:2]
-        points = self.detector.detect(frame, t)
+        found = self.detector.detect(frame, t)
+        if isinstance(self.control, AirControl):
+            return self._process_air(found, (w, h), t)
+        points = found
         if self.paused:              # keep showing landmarks, but no gesture state builds up
             return FrameResult(points, [], self._status(None))
         cmds = self.control.update(points, (w, h), t)
         self.executor.execute_all(cmds, t)
         return FrameResult(points, cmds, self._status(points))
+
+    def _process_air(self, obs: AirObservation | None, size, t: float) -> FrameResult:
+        c = self.control
+        points = obs.all_points() if obs else None
+        if self.paused:
+            return FrameResult(points, [], [f"mode: {self.mode}"], [], c.message)
+        cmds = c.update(obs, size, t)
+        self.executor.execute_all(cmds, t)
+        return FrameResult(points, cmds, c.status(), [list(s) for s in c.strokes], c.message)
 
     def _status(self, points) -> list[str]:
         c = self.control

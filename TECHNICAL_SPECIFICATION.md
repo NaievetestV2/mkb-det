@@ -61,6 +61,14 @@ app.App  ─ ลูป Tk: read → Pipeline → overlay → แสดงใน 
 | `platform_support.py` | ส่วนต่างของ Windows/macOS/Linux: no-activate, DPI, backend กล้อง, ฟอนต์ไทย, คำเตือน | ctypes / Tk |
 | `x11_typer.py` | พิมพ์ Unicode (ไทย) บน X11 ผ่าน XTest | python-xlib (มากับ pynput) |
 | `pipeline.py` | เฟรม → จุดสังเกต → คำสั่ง, pause, shutdown (ไม่มี GUI) | controls, output |
+| **โหมด air** (ส่วนเสริมตามคำขอผู้ใช้ ไม่อยู่ในรายงาน) | | |
+| `air_control.py` | `AirControl`: หน้า→เมาส์ (ใช้ `FaceControl`), มือเขียน→หมึก→ตัวอักษร, มืออีกข้าง→ปุ่มค้าง; `PoseKeys` | face_control, hand_pose, recognizer |
+| `air_keymap.py`, `keys.py` | ชื่อท่า 5 นิ้ว, ตารางท่า→การกระทำ (ค่าเริ่มต้น + ตรวจค่า), ชื่อปุ่มที่รองรับ | – |
+| `hand_pose.py` | นิ้วที่เหยียด 5 นิ้ว (โป้ง: ระยะปลายโป้ง–P9 / ความกว้างฝ่ามือ) | hand_control, geometry |
+| `recognizer.py` | ตัวจำ $P point-cloud (Vatavu, Anthony & Wobbrock, ICMI 2012) แบบ vectorised, โหลด/บันทึกแม่แบบ JSON | numpy |
+| `charsets.py`, `data/templates.json` | ชุดตัวอักษร en/th/num; แม่แบบจากฟอนต์ 9–11 แบบ (`tools/build_templates.py`) | – |
+| `detector.AirDetector` | HandLandmarker (2 มือ + handedness) + FaceLandmarker ในเฟรมเดียว; `assign_hands` กลับฉลากซ้าย/ขวาเพราะเฟรมไม่กลับด้าน | mediapipe |
+| `tools/eval_recognizer.py` | วัดความแม่นยำแบบตัวแทน leave-one-font-out | build_templates |
 | `main.py` (ราก) | CLI | app |
 | `tools/download_models.py` | ดาวน์โหลดโมเดล + แสดง SHA-256 | urllib |
 | `tools/benchmark.py` | วัดเวลาอนุมาน/FPS จากภาพ, วิดีโอ หรือกล้อง | detector |

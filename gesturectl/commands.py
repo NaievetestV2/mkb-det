@@ -37,4 +37,28 @@ class ToggleKeyboard:
     pass
 
 
-Command = Union[Move, Click, Press, Release, Scroll, ToggleKeyboard]
+# --- air mode: keys that can be held, and typed text ---------------------------
+@dataclass(frozen=True)
+class KeyDown:
+    """Hold a key (name from output.KEY_NAMES, or one printable character)."""
+    key: str
+
+
+@dataclass(frozen=True)
+class KeyUp:
+    key: str
+
+
+@dataclass(frozen=True)
+class Tap:
+    """Press and release a key (used for shortcuts such as Ctrl + a written 'c')."""
+    key: str
+
+
+@dataclass(frozen=True)
+class TypeText:
+    """Type characters (any language) regardless of the keyboard layout."""
+    text: str
+
+
+Command = Union[Move, Click, Press, Release, Scroll, ToggleKeyboard, KeyDown, KeyUp, Tap, TypeText]

@@ -3,6 +3,7 @@
     python tools/benchmark.py hand --images DIR_OR_FILES...   # still images (repeated)
     python tools/benchmark.py face --video clip.mp4
     python tools/benchmark.py hand --camera 0 --seconds 20     # live webcam, also reports FPS
+    python tools/benchmark.py air --images tests/assets          # two hands + face + air logic
 
 Use the webcam form on the target computer to fill in the FPS column of report table 15.
 """
@@ -21,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 import cv2  # noqa: E402
 
 from gesturectl.config import Config  # noqa: E402
-from gesturectl.detector import LandmarkDetector  # noqa: E402
+from gesturectl.detector import AirDetector, LandmarkDetector  # noqa: E402
 from gesturectl.pipeline import make_controller  # noqa: E402
 
 
@@ -53,7 +54,7 @@ def frames_from(args):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=("hand", "face"))
+    ap.add_argument("mode", choices=("hand", "face", "air"))
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--images", nargs="+")
     src.add_argument("--video")
@@ -68,7 +69,9 @@ def main(argv=None) -> int:
     control = make_controller(args.mode, cfg)
     times, found = [], 0
     t_start = time.perf_counter()
-    with LandmarkDetector(args.mode, args.models) as det:
+    det_ctx = (AirDetector(args.models) if args.mode == "air"
+               else LandmarkDetector(args.mode, args.models))
+    with det_ctx as det:
         for i, (_, frame) in enumerate(frames_from(args)):
             t0 = time.perf_counter()
             pts = det.detect(frame, t0)
@@ -76,7 +79,7 @@ def main(argv=None) -> int:
             dt = time.perf_counter() - t0
             if i >= args.warmup:
                 times.append(dt * 1000)
-                found += pts is not None
+                found += bool(pts.face or pts.hands) if args.mode == "air" else pts is not None
     wall = time.perf_counter() - t_start
     if not times:
         sys.exit("not enough frames")

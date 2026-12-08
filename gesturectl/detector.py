@@ -1,7 +1,11 @@
 """MediaPipe Tasks wrapper: BGR frame -> landmark pixel coordinates."""
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Sequence
+
+Point = tuple[float, float]
 
 MODEL_FILES = {"hand": "hand_landmarker.task", "face": "face_landmarker.task"}
 MODEL_URLS = {
@@ -72,6 +76,93 @@ class LandmarkDetector:
             self._task = None
 
     def __enter__(self) -> "LandmarkDetector":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+# --- air mode: both hands + face -------------------------------------------------
+@dataclass
+class AirObservation:
+    face: list[Point] | None = None
+    hands: dict[str, list[Point]] = field(default_factory=dict)   # "left"/"right": the user's own hands
+
+    def all_points(self) -> list[Point]:
+        pts: list[Point] = list(self.face or [])
+        for hand in self.hands.values():
+            pts.extend(hand)
+        return pts
+
+
+def assign_hands(found: Sequence[tuple[str, Sequence[Point]]], swap: bool = False
+                 ) -> dict[str, list[Point]]:
+    """Map MediaPipe detections [(label, points), ...] to the user's left/right hand.
+
+    MediaPipe labels handedness as if the image were mirrored (selfie view). Our
+    frames are not mirrored, so its "Left" is the user's right hand; swap=True is
+    for cameras/drivers that already mirror the image. If both detections get the
+    same side (it happens with fast motion), fall back to position: in an
+    unmirrored image the user's right hand is the one further left.
+    """
+    flip = {"Left": "right", "Right": "left"} if not swap else {"Left": "left", "Right": "right"}
+    sides = [flip.get(label, "right") for label, _ in found]
+    if len(found) == 2 and sides[0] == sides[1]:
+        xs = [sum(x for x, _ in pts) / len(pts) for _, pts in found]
+        right_first = xs[0] < xs[1]
+        if swap:
+            right_first = not right_first
+        sides = ["right", "left"] if right_first else ["left", "right"]
+    return {side: list(pts) for side, (_, pts) in zip(sides, found)}
+
+
+class AirDetector:
+    """Two hands (with handedness) and one face per frame, for air mode."""
+
+    mode = "air"
+
+    def __init__(self, models_dir: str | Path = "models", swap_hands: bool = False):
+        import mediapipe as mp
+        from mediapipe.tasks.python import BaseOptions, vision
+
+        self._mp = mp
+        self.swap_hands = swap_hands
+        self._hands = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=str(model_path("hand", models_dir))),
+            running_mode=vision.RunningMode.VIDEO, num_hands=2))
+        try:
+            self._face = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
+                base_options=BaseOptions(model_asset_path=str(model_path("face", models_dir))),
+                running_mode=vision.RunningMode.VIDEO, num_faces=1))
+        except Exception:
+            self._hands.close()
+            raise
+        self._last_ms = -1
+
+    _timestamp_ms = LandmarkDetector._timestamp_ms
+
+    def detect(self, frame_bgr, t: float) -> AirObservation:
+        import cv2
+        h, w = frame_bgr.shape[:2]
+        image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB,
+                               data=cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB))
+        ms = self._timestamp_ms(t)
+        hands = self._hands.detect_for_video(image, ms)
+        face = self._face.detect_for_video(image, ms)
+        found = [(handed[0].category_name, [(lm.x * w, lm.y * h) for lm in marks])
+                 for marks, handed in zip(hands.hand_landmarks, hands.handedness)]
+        return AirObservation(
+            face=[(lm.x * w, lm.y * h) for lm in face.face_landmarks[0]] if face.face_landmarks else None,
+            hands=assign_hands(found, self.swap_hands))
+
+    def close(self) -> None:
+        for name in ("_hands", "_face"):
+            task = getattr(self, name, None)
+            if task is not None:
+                task.close()
+                setattr(self, name, None)
+
+    def __enter__(self) -> "AirDetector":
         return self
 
     def __exit__(self, *exc) -> None:

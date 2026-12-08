@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+
+from .air_keymap import OTHER_HAND_DEFAULT, WRITING_HAND_DEFAULT, parse_keymap
+from .charsets import CHARSETS
 
 
 @dataclass
@@ -25,16 +28,27 @@ class Config:
     min_cutoff: float = 1.0
     beta: float = 0.01
     d_cutoff: float = 1.0
+    # --- air mode (user-requested extension, not in the report) ---
+    pose_hold: float = 0.25      # seconds a pose must be held before its key goes down
+    commit_gap: float = 0.6      # seconds without ink before a written letter is recognised
+    thumb_out: float = 0.6       # thumb tip to middle-finger knuckle / palm width above this = thumb out
+    min_ink: float = 0.03        # letters smaller than this share of the image height are ignored
+    writing_hand: str = "right"  # "right" or "left"
+    swap_hands: bool = False     # set true if the camera image is already mirrored
+    charset: str = "en"          # language written at start: en, th or num
+    writing_poses: dict = field(default_factory=lambda: dict(WRITING_HAND_DEFAULT))
+    other_poses: dict = field(default_factory=lambda: dict(OTHER_HAND_DEFAULT))
 
     def __post_init__(self) -> None:
         self.validate()
 
     def validate(self) -> None:
-        positive = ("pinch", "ear", "mar", "gain", "scroll_step", "min_cutoff", "d_cutoff")
+        positive = ("pinch", "ear", "mar", "gain", "scroll_step", "min_cutoff", "d_cutoff",
+                    "commit_gap", "thumb_out", "min_ink")
         for name in positive:
             if getattr(self, name) <= 0:
                 raise ValueError(f"config '{name}' must be > 0, got {getattr(self, name)}")
-        for name in ("hold_blink", "hold_toggle", "hold_drag", "beta"):
+        for name in ("hold_blink", "hold_toggle", "hold_drag", "beta", "pose_hold"):
             if getattr(self, name) < 0:
                 raise ValueError(f"config '{name}' must be >= 0, got {getattr(self, name)}")
         if not 0 <= self.active_margin < 0.5:
@@ -43,6 +57,15 @@ class Config:
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value < 1:
                 raise ValueError(f"config '{name}' must be an integer >= 1, got {value!r}")
+        if self.writing_hand not in ("right", "left"):
+            raise ValueError(f"config 'writing_hand' must be 'right' or 'left', got {self.writing_hand!r}")
+        if self.charset not in CHARSETS:
+            raise ValueError(f"config 'charset' must be one of {sorted(CHARSETS)}, got {self.charset!r}")
+        try:
+            self.writing_poses = parse_keymap(self.writing_poses, writing=True)
+            self.other_poses = parse_keymap(self.other_poses, writing=False)
+        except ValueError as exc:
+            raise ValueError(f"config pose map: {exc}") from None
 
     @classmethod
     def from_dict(cls, data: dict) -> "Config":
@@ -52,6 +75,22 @@ class Config:
             raise ValueError(f"unknown config key(s): {', '.join(unknown)}")
         values = {}
         for key, value in data.items():
+            kind = known[key].type
+            if kind in (str, "str"):
+                if not isinstance(value, str):
+                    raise ValueError(f"config '{key}' must be text, got {value!r}")
+                values[key] = value
+                continue
+            if kind in (bool, "bool"):
+                if not isinstance(value, bool):
+                    raise ValueError(f"config '{key}' must be true or false, got {value!r}")
+                values[key] = value
+                continue
+            if kind in (dict, "dict"):
+                if not isinstance(value, dict):
+                    raise ValueError(f"config '{key}' must be an object, got {value!r}")
+                values[key] = {**known[key].default_factory(), **value}   # override defaults entry by entry
+                continue
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(f"config '{key}' must be a number, got {value!r}")
             values[key] = int(value) if known[key].type in (int, "int") else float(value)
