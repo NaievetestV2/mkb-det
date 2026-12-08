@@ -46,7 +46,7 @@ def test_keyboard_builds_all_keys_and_types(root):
     assert kb.buttons["ั"].cget("text") == "◌ั"
     kb.buttons["ก"].invoke()
     kb.buttons["Shift"].invoke()
-    kb.buttons["ภ"].invoke()            # shifted key in that position is ๓
+    kb.buttons["๓"].invoke()            # after Shift the ภ key shows ๓
     kb.buttons["ก"].invoke()            # shift was one-shot
     kb.buttons["ไทย/EN"].invoke()
     kb.buttons["a"].invoke()
@@ -74,40 +74,71 @@ def test_pynput_moves_real_cursor(root, pynput_backend):
     assert Controller().position == (123, 77)
 
 
-def test_pynput_types_thai_and_english_into_focused_entry(root, pynput_backend):
+THAI_CASES = ["สวัสดี", "วั", "ำ", "กั", "ภาษาไทย", "ก่ำ", "๑๒๓ฎฑ", "hello World!", "เกษมณี ฿100"]
+
+
+@pytest.mark.parametrize("text", THAI_CASES)
+def test_backend_types_text_one_key_at_a_time(root, pynput_backend, text):
+    """One key per press, as the virtual keyboard sends it. Linux uses x11_typer for non-ASCII."""
     import tkinter as tk
-    entry = tk.Entry(root, font=("TkDefaultFont", 14))
+    entry = tk.Entry(root)
     entry.pack()
     pump(root, 0.3)
     entry.focus_force()
     pump(root, 0.3)
-    pynput_backend.type_text("hi สวัสดี")
+    for ch in text:
+        pynput_backend.type_text(ch)
+        pump(root, 0.05)
     pynput_backend.tap("backspace")
+    pump(root, 0.3)
+    assert entry.get() == text[:-1]
+
+
+def click_key(root, backend, kb, key, entry):
+    import tkinter as tk  # noqa: F401
+    entry.focus_force()
+    pump(root, 0.3)
+    b = kb.buttons[key]
+    x, y = b.winfo_rootx() + b.winfo_width() // 2, b.winfo_rooty() + b.winfo_height() // 2
+    backend.move(x, y)
+    pump(root, 0.1)
+    backend.click("left")
     pump(root, 0.8)
-    assert entry.get() == "hi สวัสด"
 
 
-def test_virtual_keyboard_click_does_not_steal_focus(root, pynput_backend):
-    """Real click (pynput) on a virtual-keyboard key while a text box has focus:
-    the character must land in the text box (report 2.7 / 3.7 item 5)."""
+def make_kb_and_entry(root, backend, non_activating):
     import tkinter as tk
     from gesturectl.virtual_keyboard import VirtualKeyboard
     entry = tk.Entry(root)
     entry.pack()
-    kb = VirtualKeyboard(root, pynput_backend)
-    kb.toggle()
+    kb = VirtualKeyboard(root, backend, non_activating=non_activating)
     kb.geometry("+0+200")
-    pump(root, 0.5)
-    entry.focus_force()
-    pump(root, 0.3)
-    b = kb.buttons["ก"]
-    x, y = b.winfo_rootx() + b.winfo_width() // 2, b.winfo_rooty() + b.winfo_height() // 2
-    pynput_backend.move(x, y)
-    pump(root, 0.1)
-    pynput_backend.click("left")
-    pump(root, 0.8)
-    assert entry.get() == "ก"
+    kb.toggle()
+    pump(root, 0.6)
+    assert kb.winfo_ismapped()
+    return kb, entry
+
+
+def test_virtual_keyboard_click_does_not_steal_focus(root, pynput_backend):
+    """Real mouse click on a key while a text box has focus: the character must land
+    in the text box, which keeps focus (report 2.7 / 3.7 item 5)."""
+    kb, entry = make_kb_and_entry(root, pynput_backend, non_activating=True)
+    click_key(root, pynput_backend, kb, "ก", entry)
+    click_key(root, pynput_backend, kb, "ข", entry)
+    assert entry.get() == "กข"
     assert root.focus_get() == entry
+
+
+def test_control_ordinary_window_does_steal_focus(root, pynput_backend):
+    """Control experiment: the same keyboard WITHOUT the non-activating setup.
+    Under a click-to-focus window manager the click moves focus to the keyboard,
+    so the character does not reach the text box. Shows the setup is needed."""
+    import os
+    if os.environ.get("GESTURECTL_WM") != "openbox":
+        pytest.skip("needs a known click-to-focus WM (tools/run_tests.sh starts openbox)")
+    kb, entry = make_kb_and_entry(root, pynput_backend, non_activating=False)
+    click_key(root, pynput_backend, kb, "ก", entry)
+    assert entry.get() == ""
 
 
 # --- App main loop with fake camera / detector ---------------------------------

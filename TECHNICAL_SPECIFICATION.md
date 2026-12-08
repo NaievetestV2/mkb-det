@@ -22,7 +22,8 @@
 │                  └ backend = PynputBackend | DryRunBackend            │
 │ virtual_keyboard.VirtualKeyboard (Tk Toplevel, topmost, no-activate)  │
 └───────────────────────────────────────────────────────────────────────┘
-app.App  ─ วนลูป: read → detect → control → execute → overlay/imshow → key
+pipeline.Pipeline ─ detect → control → execute (ไม่มี GUI)
+app.App  ─ ลูป Tk: read → Pipeline → overlay → แสดงใน Tk Label (PPM) → ปุ่ม Esc/P/C
 ```
 
 ## 2. Technology Stack (ตามรายงาน และเหตุผล)
@@ -30,7 +31,7 @@ app.App  ─ วนลูป: read → detect → control → execute → overla
 | ชั้น | เทคโนโลยี | เหตุผล |
 |---|---|---|
 | ภาษา | Python 3.13 | MediaPipe/OpenCV มี binding ตรง, Tkinter มากับภาษา (2.3) |
-| ภาพ | OpenCV 5.1 | VideoCapture, cvtColor, วาดจุด, imshow (ตาราง 1) |
+| ภาพ | OpenCV 5.1 (opencv-contrib-python, ติดมากับ mediapipe) | VideoCapture, cvtColor, วาดจุด, เข้ารหัส PPM ให้ Tk (ไม่ใช้ imshow — ดู C13) |
 | ตรวจจับ | MediaPipe Tasks 1.2.3 | Hand 21 จุด / Face 478 จุด จาก RGB กล้องเดียว ทำงานบน CPU (2.5) |
 | สั่งงาน OS | pynput 1.8.2 | ห่อ SendInput บน Windows; มี backend X11/macOS ทำให้ทดสอบบน Linux ได้ (2.7) |
 | GUI | Tkinter | ไม่ต้องติดตั้งเพิ่ม, พอสำหรับปุ่มคีย์บอร์ด |
@@ -57,10 +58,13 @@ app.App  ─ วนลูป: read → detect → control → execute → overla
 | `camera.py` | เปิดกล้อง + ตรวจว่าเปิดได้, อ่านซ้ำเมื่อพลาด | cv2 |
 | `overlay.py` | วาดจุด, ชื่อท่า, สถานะ pause | cv2 |
 | `app.py` | ประกอบทุกส่วน, ลูปหลัก, ปุ่ม Esc/P/C | ทั้งหมด |
-| `platform_win.py` | DPI awareness, WS_EX_NOACTIVATE (no-op บน OS อื่น) | ctypes |
+| `platform_support.py` | ส่วนต่างของ Windows/macOS/Linux: no-activate, DPI, backend กล้อง, ฟอนต์ไทย, คำเตือน | ctypes / Tk |
+| `x11_typer.py` | พิมพ์ Unicode (ไทย) บน X11 ผ่าน XTest | python-xlib (มากับ pynput) |
+| `pipeline.py` | เฟรม → จุดสังเกต → คำสั่ง, pause, shutdown (ไม่มี GUI) | controls, output |
 | `main.py` (ราก) | CLI | app |
 | `tools/download_models.py` | ดาวน์โหลดโมเดล + แสดง SHA-256 | urllib |
 | `tools/benchmark.py` | วัดเวลาอนุมาน/FPS จากภาพ, วิดีโอ หรือกล้อง | detector |
+| `tools/fetch_test_assets.py`, `tools/run_tests.sh` | ภาพทดสอบสาธารณะของ MediaPipe; รันเทสต์ (Linux: Xvfb + Openbox) | – |
 
 ## 4. Data Flow & I/O
 

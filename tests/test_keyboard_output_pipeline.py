@@ -209,3 +209,11 @@ def test_camera_backends_listed_for_this_os():
     import cv2
     backends = plat.camera_backends()
     assert backends[-1] == cv2.CAP_ANY and len(backends) >= 2
+
+
+# --- X11 typer keysym rule (pure) ----------------------------------------------
+@pytest.mark.parametrize("ch, keysym", [("a", 0x61), ("~", 0x7E), ("é", 0xE9),
+                                        ("ก", 0x01000E01), ("ั", 0x01000E31), ("฿", 0x01000E3F)])
+def test_x11_keysym_for_character(ch, keysym):
+    from gesturectl.x11_typer import X11UnicodeTyper
+    assert X11UnicodeTyper.keysym_for(ch) == keysym

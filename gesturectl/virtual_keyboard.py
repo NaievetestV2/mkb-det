@@ -32,6 +32,7 @@ class VirtualKeyboard(tk.Toplevel):
         self.buttons: dict[str, tk.Button] = {}
         self.draw()
         self.withdraw()
+        self.update_idletasks()   # X11: a withdraw+deiconify in one idle cycle leaves the window 'iconic'
 
     # --- window ------------------------------------------------------------
     def _add_drag_handle(self) -> None:
@@ -51,6 +52,7 @@ class VirtualKeyboard(tk.Toplevel):
         return self.state() != "withdrawn"
 
     def toggle(self) -> None:
+        self.update_idletasks()
         if self.visible():
             self.withdraw()
         else:

@@ -1,0 +1,10 @@
+machine: Linux-6.18.44-fc-v1362-x86_64-with-glibc2.39 | x86_64 | python 3.13.18
+mode hand: 195 frames measured (after 5 warm-up), landmarks found in 195
+per frame ms: mean 9.2  median 9.1  p95 10.3  max 12.3
+processing-only rate: 108.5 frames/s
+
+machine: Linux-6.18.44-fc-v1362-x86_64-with-glibc2.39 | x86_64 | python 3.13.18
+mode face: 45 frames measured (after 5 warm-up), landmarks found in 45
+per frame ms: mean 8.7  median 8.6  p95 9.0  max 9.6
+processing-only rate: 115.1 frames/s
+

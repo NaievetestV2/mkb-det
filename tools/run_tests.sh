@@ -7,6 +7,6 @@ cd "$(dirname "$0")/.."
 PY=${PYTHON:-python3}
 if [ "$(uname)" = "Linux" ] && [ -z "$DISPLAY" ] && command -v xvfb-run >/dev/null; then
   exec xvfb-run -a -s "-screen 0 1280x800x24" sh -c \
-    "(command -v openbox >/dev/null && openbox >/dev/null 2>&1 &) ; sleep 1; $PY -m pytest $*"
+    "if command -v openbox >/dev/null; then (openbox >/dev/null 2>&1 &); export GESTURECTL_WM=openbox; sleep 1; fi; $PY -m pytest $*"
 fi
 exec $PY -m pytest "$@"
