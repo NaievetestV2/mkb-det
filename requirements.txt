@@ -1,0 +1,6 @@
+# Versions from report table 4. All three are published for Windows, macOS and Linux.
+# mediapipe pulls in opencv-contrib-python (the "cv2" module) itself; do not also
+# install opencv-python, both write the same cv2 folder.
+mediapipe==1.2.3
+opencv-contrib-python==5.1.0.95
+pynput==1.8.2

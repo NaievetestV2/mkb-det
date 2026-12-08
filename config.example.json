@@ -1,0 +1,10 @@
+{
+  "pinch": 0.35,
+  "ear": 0.18,
+  "mar": 0.5,
+  "hold_blink": 0.5,
+  "hold_toggle": 1.0,
+  "hold_drag": 0.6,
+  "gain": 6.0,
+  "stable_frames": 2
+}

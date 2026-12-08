@@ -1,0 +1,24 @@
+"""Draws landmarks and status onto the preview frame (ASCII text: cv2 cannot draw Thai)."""
+from __future__ import annotations
+
+import cv2
+
+DOT = (238, 211, 34)   # BGR of #22D3EE, the colour used in the report's prototype
+TEXT = (255, 255, 255)
+WARN = (0, 165, 255)
+
+
+def draw(frame, points, status_lines: list[str], paused: bool = False):
+    """Draw on `frame` in place, then return a mirrored copy for display."""
+    for x, y in points or ():
+        cv2.circle(frame, (int(x), int(y)), 2, DOT, -1)
+    view = cv2.flip(frame, 1)
+    y = 24
+    for line in status_lines:
+        cv2.putText(view, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(view, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, TEXT, 1, cv2.LINE_AA)
+        y += 24
+    if paused:
+        cv2.putText(view, "PAUSED - press P", (10, view.shape[0] - 16),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, WARN, 2, cv2.LINE_AA)
+    return view
