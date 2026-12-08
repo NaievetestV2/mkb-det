@@ -52,7 +52,7 @@ HAND_SESSION = (f(synth.point, 10) + [synth.point(offset=(i * 5, i * 3)) for i i
 
 
 def test_hand_mode_identical_to_report_on_clean_input():
-    a, b = run_both(HandControl(Config(stable_frames=1, pinch_style="strict", pinch_release=0.35)), R.HandControl(R.Config()), HAND_SESSION)
+    a, b = run_both(HandControl(Config(stable_frames=1)), R.HandControl(R.Config()), HAND_SESSION)
     assert a == b
     kinds = {c[0] for frame in a for c in frame}
     assert kinds == {"move", "click", "press", "release", "scroll", "keyboard"}
@@ -70,13 +70,13 @@ def test_face_mode_identical_to_report():
 
 def test_C3_report_clicks_when_hand_leaves_frame_mid_pinch_we_do_not():
     seq = f(synth.pinch_index, 5) + [None] * 3
-    a, b = run_both(HandControl(Config(stable_frames=1, pinch_style="strict", pinch_release=0.35)), R.HandControl(R.Config()), seq)
+    a, b = run_both(HandControl(Config(stable_frames=1)), R.HandControl(R.Config()), seq)
     assert ("click", "left") in [c for fr in b for c in fr]
     assert ("click", "left") not in [c for fr in a for c in fr]
 
 
 def test_C5_report_clicks_on_one_misclassified_frame_default_config_does_not():
     seq = f(synth.open_hand, 5) + [synth.pinch_index()] + f(synth.open_hand, 5)
-    a, b = run_both(HandControl(Config(pinch_style="strict")), R.HandControl(R.Config()), seq)
+    a, b = run_both(HandControl(Config()), R.HandControl(R.Config()), seq)
     assert ("click", "left") in [c for fr in b for c in fr]
     assert a == [[]] * len(seq)

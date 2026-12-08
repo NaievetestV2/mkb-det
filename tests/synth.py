@@ -14,12 +14,8 @@ _BASE = {"index": 5, "middle": 9, "ring": 13, "pinky": 17}
 
 
 def hand(index=False, middle=False, ring=False, pinky=False, thumb_to=None,
-         offset=(0.0, 0.0), scale=1.0, bent=()):
-    """Build 21 hand points. thumb_to: None, 'index' or 'middle' (pinch that fingertip).
-
-    bent: fingers arched forward to meet the thumb (tip ~0.55 palm widths from its knuckle),
-    as in a natural pinch. Folded fingers curl into the palm (tip ~0.14 from knuckle).
-    """
+         offset=(0.0, 0.0), scale=1.0):
+    """Build 21 hand points. thumb_to: None, 'index' or 'middle' (pinch that fingertip)."""
     pts = [(0.0, 0.0)] * 21
     pts[0] = _WRIST
     pts[1], pts[2], pts[3], pts[4] = (290, 400), (270, 380), (255, 360), (245, 345)
@@ -28,9 +24,7 @@ def hand(index=False, middle=False, ring=False, pinky=False, thumb_to=None,
         b = _BASE[name]
         x, y = mcp
         pts[b] = mcp
-        if name in bent:  # arched forward: projected tip ends up beside the PIP, ~40 px from knuckle
-            pts[b + 1], pts[b + 2], pts[b + 3] = (x, y - 30), (x - 12, y - 40), (x - 25, y - 32)
-        elif up[name]:   # extended: joints march away from the wrist
+        if up[name]:     # extended: joints march away from the wrist
             pts[b + 1], pts[b + 2], pts[b + 3] = (x, y - 35), (x, y - 60), (x, y - 80)
         else:            # folded: tip comes back towards the wrist
             pts[b + 1], pts[b + 2], pts[b + 3] = (x, y - 30), (x, y - 10), (x, y + 10)
@@ -49,14 +43,6 @@ def fist(**kw): return hand(**kw)
 def open_hand(**kw): return hand(True, True, True, True, **kw)
 def pinch_index(**kw): return hand(True, True, True, True, thumb_to="index", **kw)
 def pinch_middle(**kw): return hand(False, True, True, True, thumb_to="middle", **kw)
-
-
-# Natural shapes (user feedback 2026-12-08): ring and pinky curled
-def natural_pinch(**kw): return hand(bent=("index",), thumb_to="index", **kw)
-def natural_pinch_middle(**kw): return hand(index=True, bent=("middle",), thumb_to="middle", **kw)
-def fist_thumb_over(**kw):
-    """Fist with the thumb tip resting on the curled index (as in the real fist photo)."""
-    return hand(thumb_to="index", **kw)
 
 
 def _eye(pts, idx, cx, cy, h):

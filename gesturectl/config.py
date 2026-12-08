@@ -18,11 +18,6 @@ class Config:
     gain: float = 6.0            # head-movement amplification (face mode)
     scroll_step: float = 0.03    # hand travel (fraction of image height) per scroll step
     active_margin: float = 0.2   # hand mode uses the camera region [margin, 1-margin]
-    # --- added after user testing: natural pinch + hysteresis ---
-    pinch_style: str = "natural" # "natural": ring/pinky may be curled; "strict": report table 6 (ring+pinky up)
-    pinch_release: float = 0.45  # once pinched, fingers must open past this ratio to count as released
-    pinch_open: float = 0.45     # natural style: pinching fingertip must be this far (palm widths) from its own
-                                 # knuckle, i.e. not curled into the palm (real fist photo: 0.22-0.26)
     # --- added: robustness ---
     stable_frames: int = 2       # a new gesture must be seen this many frames in a row (1 = report behaviour)
     camera_retries: int = 10     # consecutive failed reads before giving up
@@ -35,18 +30,13 @@ class Config:
         self.validate()
 
     def validate(self) -> None:
-        positive = ("pinch", "ear", "mar", "gain", "scroll_step", "min_cutoff", "d_cutoff",
-                    "pinch_release", "pinch_open")
+        positive = ("pinch", "ear", "mar", "gain", "scroll_step", "min_cutoff", "d_cutoff")
         for name in positive:
             if getattr(self, name) <= 0:
                 raise ValueError(f"config '{name}' must be > 0, got {getattr(self, name)}")
         for name in ("hold_blink", "hold_toggle", "hold_drag", "beta"):
             if getattr(self, name) < 0:
                 raise ValueError(f"config '{name}' must be >= 0, got {getattr(self, name)}")
-        if self.pinch_style not in ("natural", "strict"):
-            raise ValueError(f"config 'pinch_style' must be 'natural' or 'strict', got {self.pinch_style!r}")
-        if self.pinch_release < self.pinch:
-            raise ValueError(f"config 'pinch_release' ({self.pinch_release}) must be >= 'pinch' ({self.pinch})")
         if not 0 <= self.active_margin < 0.5:
             raise ValueError(f"config 'active_margin' must be in [0, 0.5), got {self.active_margin}")
         for name in ("stable_frames", "camera_retries"):
@@ -62,11 +52,6 @@ class Config:
             raise ValueError(f"unknown config key(s): {', '.join(unknown)}")
         values = {}
         for key, value in data.items():
-            if known[key].type in (str, "str"):
-                if not isinstance(value, str):
-                    raise ValueError(f"config '{key}' must be a string, got {value!r}")
-                values[key] = value
-                continue
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(f"config '{key}' must be a number, got {value!r}")
             values[key] = int(value) if known[key].type in (int, "int") else float(value)

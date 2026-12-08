@@ -17,15 +17,6 @@ from gesturectl.pipeline import Pipeline
 pytestmark = [needs_models, needs_assets]
 
 
-@pytest.fixture
-def fresh_hand_detector():
-    """New detector per test: VIDEO mode tracks across frames, so unrelated photos fed
-    one after another would inherit the previous photo's hand position."""
-    from gesturectl.detector import LandmarkDetector
-    with LandmarkDetector("hand", MODELS) as d:
-        yield d
-
-
 @pytest.fixture(scope="module")
 def hand_detector():
     from gesturectl.detector import LandmarkDetector
@@ -58,32 +49,19 @@ def next_t():
     ("pointing_up.jpg", POINT), ("victory.jpg", TWO), ("fist.jpg", FIST),
 ])
 @pytest.mark.parametrize("mirrored", [False, True])
-@pytest.mark.parametrize("style", ["natural", "strict"])
-def test_real_photo_classified_as_expected(fresh_hand_detector, name, gesture, mirrored, style):
+def test_real_photo_classified_as_expected(hand_detector, name, gesture, mirrored):
     frame = img(name)
     if mirrored:
         frame = cv2.flip(frame, 1)                 # other hand / other side of the camera
-    pts = fresh_hand_detector.detect(frame, 0.0)
+    pts = hand_detector.detect(frame, next_t())
     assert pts is not None and len(pts) == 21
-    assert classify_hand(pts, Config(pinch_style=style)) == gesture
+    assert classify_hand(pts, Config()) == gesture
 
 
-@pytest.mark.parametrize("mirrored", [False, True])
-def test_real_fist_has_pinch_like_ratio_but_is_not_a_pinch(fresh_hand_detector, mirrored):
-    """Real fist: thumb-index ratio below the pinch threshold, index curled into the palm."""
-    from gesturectl.hand_control import finger_openness, pinch_ratios
-    frame = cv2.flip(img("fist.jpg"), 1) if mirrored else img("fist.jpg")
-    pts = fresh_hand_detector.detect(frame, 0.0)
-    cfg = Config()
-    assert pinch_ratios(pts)[0] < cfg.pinch
-    assert finger_openness(pts)[0] < cfg.pinch_open
-    assert classify_hand(pts, cfg) == FIST
-
-
-def test_thumbs_up_is_read_as_fist_known_limitation(fresh_hand_detector):
+def test_thumbs_up_is_read_as_fist_known_limitation(hand_detector):
     """The thumb is not part of the finger test (report table 6), so a thumbs-up
     counts as FIST and, held for 1 s, toggles the keyboard. Documented in TEST_REPORT."""
-    pts = fresh_hand_detector.detect(img("thumb_up.jpg"), 0.0)
+    pts = hand_detector.detect(img("thumb_up.jpg"), next_t())
     assert classify_hand(pts, Config()) == FIST
 
 

@@ -1,8 +1,5 @@
 {
   "pinch": 0.35,
-  "pinch_style": "natural",
-  "pinch_release": 0.45,
-  "pinch_open": 0.45,
   "ear": 0.18,
   "mar": 0.5,
   "hold_blink": 0.5,
