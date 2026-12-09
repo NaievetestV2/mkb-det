@@ -15,7 +15,7 @@ from gesturectl.commands import (KeyDown, KeyUp, LookVelocity, MouseDown, MouseU
                                  Tap)
 from gesturectl.config import Config
 from gesturectl.detector import AirObservation
-from gesturectl.game_control import (FaceStick, GameControl, GamepadControl, PoseAction,
+from gesturectl.game_control import (HeadLook, GameControl, GamepadControl, PoseAction,
                                      stick_vector)
 from gesturectl.gamepad import NEUTRAL, PadState, RecordingGamepad
 from gesturectl.hotkeys import GlobalHotkeys
@@ -104,6 +104,7 @@ def test_parse_fingers(fingers, ok):
 
 @pytest.mark.parametrize("bad", [{"walk_keys": "wasdx"}, {"walk_keys": "w a "}, {"sprint_key": "hyper"},
                                  {"look_deadzone": 0.2, "look_range": 0.1},
+                                 {"look_deadzone": 0.07}, {"look_follow": 0},
                                  {"walk_deadzone": 1.5}, {"game_left_poses": {"open": "pad:a"}},
                                  {"pad_right_fingers": {"thumb": "a"}}, {"look_invert_y": 1},
                                  {"stick_deadzone": 0.5}, {"wink_ratio": 0.9}])
@@ -147,45 +148,95 @@ def settle(fs, face, frames=30, t0=0.0):
     return out, t
 
 
-@pytest.mark.parametrize("nose_dx, expect", [(0, 0.0), (-3, 0.0), (-60, 1.0), (60, -1.0)])
-def test_face_stick_directions_and_dead_zone(nose_dx, expect):
-    fs = FaceStick(Config())
-    _, t = settle(fs, synth.face())                            # calibrates straight ahead
-    (x, y), _ = settle(fs, synth.face(nose=(nose_dx, 0)), t0=t)
-    assert x == pytest.approx(expect, abs=1e-3) and y == 0     # user turns right = nose to smaller x
+def follow(look, face, frames=30, t0=0.0):
+    """Feed one face for some frames; return (total follow dx, dy, last speed, t)."""
+    t, tx, ty, v = t0, 0.0, 0.0, (0.0, 0.0)
+    for _ in range(frames):
+        dx, dy, vx, vy = look.update(face, t)
+        tx, ty, v = tx + dx, ty + dy, (vx, vy)
+        t += DT
+    return tx, ty, v, t
 
 
-def test_face_stick_ignores_moving_closer_or_sideways():
-    """The old version turned the view when the user leaned or sat back (bug report)."""
-    fs = FaceStick(Config())
-    _, t = settle(fs, synth.face())
-    moved = [(x * 0.5 + 100, y * 0.5 + 60) for x, y in synth.face()]   # further away + shifted
-    (x, y), _ = settle(fs, moved, t0=t)
-    assert (x, y) == (0.0, 0.0)
+def calibrated(cfg=None):
+    look = HeadLook(cfg or Config())
+    *_, t = follow(look, synth.face())
+    assert not look.calibrating
+    return look, t
 
 
-def test_face_stick_dead_zone_has_hysteresis():
+def test_view_follows_the_head_and_comes_back_like_face_mode():
     cfg = Config()
-    fs = FaceStick(cfg)
-    _, t = settle(fs, synth.face())
-    just_out = -(cfg.look_deadzone * 1.1) * FW
-    (x, _), t = settle(fs, synth.face(nose=(just_out, 0)), t0=t)
-    assert x > 0
-    (x, _), t = settle(fs, synth.face(nose=(just_out * 0.8, 0)), t0=t)   # back inside, above 70 %
-    assert x > 0
-    (x, _), t = settle(fs, synth.face(nose=(just_out * 0.4, 0)), t0=t)
-    assert x == 0
+    look, t = calibrated(cfg)
+    turn = 0.1                                                  # face widths, inside the range
+    dx, dy, v, t = follow(look, synth.face(nose=(-turn * FW, 0)), t0=t)   # user turns right
+    expect = (turn - cfg.look_deadzone) / cfg.look_range * cfg.look_follow
+    assert dx == pytest.approx(expect, rel=0.02) and dy == 0 and v == (0.0, 0.0)
+    back, _, v, t = follow(look, synth.face(), t0=t)
+    assert dx + back == pytest.approx(0, abs=cfg.look_deadzone / cfg.look_range * cfg.look_follow + 1)
+    assert v == (0.0, 0.0)
 
 
-def test_face_stick_curve_invert_and_recalibrate():
+def test_small_turns_move_the_view_no_dead_zone():
+    look, t = calibrated()
+    dx, *_ = follow(look, synth.face(nose=(-0.02 * FW, 0)), t0=t)   # ~1.5 degrees
+    assert dx > 40
+
+
+def test_nodding_has_its_own_range():
+    cfg = Config()
+    look, t = calibrated(cfg)
+    _, dy, v, _ = follow(look, synth.face(nose=(0, 0.04 * FW)), t0=t)
+    assert dy == pytest.approx((0.04 - cfg.look_deadzone) / cfg.look_range_y * cfg.look_follow,
+                               rel=0.02)
+    assert v == (0.0, 0.0)
+
+
+def test_past_the_edge_the_view_keeps_turning():
+    cfg = Config()
+    look, t = calibrated(cfg)
+    dx, _, (vx, vy), _ = follow(look, synth.face(nose=(-0.5 * FW, 0)), t0=t)
+    assert dx == pytest.approx(cfg.look_follow, rel=0.01)       # following stops at the edge
+    assert vx == pytest.approx(cfg.look_speed) and vy == 0
+    look, t = calibrated(cfg)
+    edge = cfg.look_range * (1 + cfg.look_edge / 2) + cfg.look_deadzone
+    _, _, (vx, _), _ = follow(look, synth.face(nose=(edge * FW, 0)), t0=t)   # turned left
+    assert vx == pytest.approx(-cfg.look_speed / 2, rel=0.02)
+
+
+def test_jitter_inside_the_slack_does_not_move():
+    look, t = calibrated()
+    total = 0.0
+    for i in range(60):
+        dx, dy, *_ = look.update(synth.face(nose=(0.4 if i % 2 else -0.4, 0.4)), t)   # +-0.003 fw
+        total += abs(dx) + abs(dy)
+        t += DT
+    assert total == 0
+
+
+def test_leaning_or_sitting_back_does_not_turn_the_view():
+    """An older version turned the view when the user leaned or sat back (bug report)."""
+    look, t = calibrated()
+    moved = [(x * 0.5 + 100, y * 0.5 + 60) for x, y in synth.face()]   # further away + shifted
+    dx, dy, v, _ = follow(look, moved, t0=t)
+    assert (dx, dy, v) == (0.0, 0.0, (0.0, 0.0))
+
+
+def test_losing_the_face_does_not_jump_the_view():
+    look, t = calibrated()
+    _, _, _, t = follow(look, None, frames=5, t0=t)
+    dx, dy, v, _ = follow(look, synth.face(nose=(-0.1 * FW, 0)), t0=t)   # back, head turned
+    assert (dx, dy, v) == (0.0, 0.0, (0.0, 0.0))
+
+
+def test_invert_y_and_recalibrate():
     cfg = Config(look_invert_y=True)
-    fs = FaceStick(cfg)
-    _, t = settle(fs, synth.face())
-    (_, y), t = settle(fs, synth.face(nose=(0, 60)), t0=t)
-    assert y == pytest.approx(-1.0, abs=1e-3)                   # down is up when inverted
-    fs.recalibrate()
-    assert fs.calibrating
-    assert fs.update(synth.face(nose=(0, 60)), t) == (0.0, 0.0)
+    look, t = calibrated(cfg)
+    _, dy, _, t = follow(look, synth.face(nose=(0, 0.04 * FW)), t0=t)
+    assert dy < 0                                               # down is up when inverted
+    look.recalibrate()
+    assert look.calibrating
+    assert look.update(synth.face(nose=(0, 60)), t) == (0.0, 0.0, 0.0, 0.0)
 
 
 # --- game mode: walking -------------------------------------------------------------
@@ -295,27 +346,20 @@ def looks(d):
     return [c for c in d.out if isinstance(c, LookVelocity)]
 
 
-def test_head_turn_turns_the_view_at_full_speed():
+def test_game_sends_look_every_frame_follow_then_turning():
+    cfg = Config()
     d = game().frame(face=synth.face(), n=25)                   # calibration
-    d.frame(face=synth.face(nose=(-60, 0)), n=15)                # let the smoothing settle
-    d.clear().frame(face=synth.face(nose=(-60, 0)), n=30)        # 1 s, head turned right
+    d.clear().frame(face=synth.face(nose=(-60, 0)), n=30)        # 1 s, head turned far right
     v = looks(d)
-    assert len(v) == 30                                         # a speed every frame
-    assert all(x.vx == pytest.approx(Config().look_speed) and x.vy == 0 for x in v)
+    assert len(v) == 30                                         # one every frame
+    assert sum(x.dx for x in v) == pytest.approx(cfg.look_follow, rel=0.01)
+    assert v[-1].vx == pytest.approx(cfg.look_speed) and v[-1].vy == 0
     assert not any(isinstance(c, MoveBy) for c in d.out)        # no per-frame jumps
 
 
-def test_slow_look_keeps_a_small_speed():
-    cfg = Config(look_speed=10.0)
-    d = Driver(GameControl(cfg)).frame(face=synth.face(), n=25)
-    d.frame(face=synth.face(nose=(0, 60)), n=15)
-    d.clear().frame(face=synth.face(nose=(0, 60)), n=30)
-    assert looks(d)[-1] == LookVelocity(0.0, 10.0)
-
-
-def test_straight_ahead_small_wobble_and_no_face_do_not_move():
-    d = game().frame(face=synth.face(), n=25).frame(face=synth.face(nose=(3, 2)), n=10).frame(n=10)
-    assert all(v == LookVelocity(0.0, 0.0) for v in looks(d))
+def test_straight_ahead_and_no_face_do_not_move():
+    d = game().frame(face=synth.face(), n=25).frame(face=synth.face(nose=(0.3, 0.3)), n=10).frame(n=10)
+    assert all(x == LookVelocity(0.0, 0.0) for x in looks(d))
 
 
 def test_finish_stops_the_view_turning():
@@ -357,6 +401,24 @@ def test_pump_keeps_sub_pixel_motion_at_low_speed():
     moves, _ = run_pump(0.0, -10.0, 1.0)
     assert sum(dy for _, dy in moves) in (-9, -10)
     assert all(dy == -1 for _, dy in moves)
+
+
+def test_pump_spreads_a_follow_distance_over_one_frame():
+    moves, clock = [], Clock()
+    pump = MotionPump(lambda dx, dy: moves.append((dx, dy)), rate=120, clock=clock)
+    pump.tick()
+    for frame in range(30):                                     # 30 fps, 40 px per frame
+        clock.t = frame / 30
+        pump.set(0.0, 0.0, 40.0, -10.0)
+        for k in range(1, 5):
+            clock.t = frame / 30 + k / 120
+            pump.tick()
+    assert sum(m[0] for m in moves) == pytest.approx(1200, abs=1)   # exact: follow is a distance
+    assert sum(m[1] for m in moves) == pytest.approx(-300, abs=1)
+    assert max(abs(m[0]) for m in moves[8:]) <= 11              # ~10 px a tick, not 40 at once
+    pump.halt()
+    clock.t += 0.01
+    assert pump.tick() == (0, 0)
 
 
 def test_pump_stops_by_itself_when_updates_stop():

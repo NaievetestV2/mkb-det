@@ -1,0 +1,9 @@
+change per degree (face widths): yaw: outline 0.0132 / image nose 0.0048, pitch: outline 0.0046 / image nose 0.0048
+~1 m mediapipe (50 frames) noise in degrees: outline yaw 0.11 pitch 0.44 | image nose yaw 2.97 pitch 1.34
+   still-head view shake (mouse px/s, 15 fps): default 0, no slack 85
+~1 m opencv    (50 frames) noise in degrees: outline yaw 0.18 pitch 0.71 | image nose yaw 4.97 pitch 2.01
+   still-head view shake (mouse px/s, 15 fps): default 0, no slack 152
+~2 m mediapipe (50 frames) noise in degrees: outline yaw 0.19 pitch 0.50 | image nose yaw 4.83 pitch 3.55
+   still-head view shake (mouse px/s, 15 fps): default 2, no slack 113
+~2 m opencv    (50 frames) noise in degrees: outline yaw 0.30 pitch 0.70 | image nose yaw 7.56 pitch 5.87
+   still-head view shake (mouse px/s, 15 fps): default 3, no slack 214

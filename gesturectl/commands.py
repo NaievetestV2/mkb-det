@@ -71,7 +71,8 @@ class MoveBy:
 
 @dataclass(frozen=True)
 class LookVelocity:
-    """Continuous relative mouse motion in pixels per second (game mode "look").
+    """Continuous relative mouse motion (game mode "look"): a speed in pixels per
+    second, plus a distance (dx, dy) to cover by the next camera frame.
 
     Games read mouse motion every rendered frame (60+ per second); the camera gives
     15-30 frames per second. Sending one jump per camera frame makes the view move
@@ -80,6 +81,8 @@ class LookVelocity:
     """
     vx: float
     vy: float
+    dx: float = 0.0     # plus this many pixels, spread evenly until the next camera frame
+    dy: float = 0.0
 
 
 @dataclass(frozen=True)

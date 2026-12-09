@@ -279,7 +279,7 @@ class FakeGameDetector(FakeDetector):
 def test_game_app_holds_attack_and_f8_pauses(hotkey_pause):
     from gesturectl.app import App
     cfg = Config(camera_retries=3)
-    rec, cam, det = RecordingBackend(), FakeCamera(20), FakeGameDetector()
+    rec, cam, det = RecordingBackend(), FakeCamera(30, fps=30), FakeGameDetector()
     app = App("game", cfg, rec, cam, det, log=lambda *_: None, global_hotkeys=True)
     assert app.hotkeys is not None                     # pynput listener started on this display
     if hotkey_pause:

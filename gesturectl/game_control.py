@@ -4,14 +4,17 @@ Made for Minecraft-like browser games (EaglercraftX, mcraft.fun), but every
 binding is configurable (config.py, game_keymap.py).
 
 game mode (keyboard + mouse):
-* Face  - look around. Turning the head is a joystick for the camera: the
-  further from straight ahead, the faster the view turns (relative mouse motion,
-  which is what pointer-locked browser games read). The turning speed is sent
-  every camera frame and turned into small steady moves at 120 per second
-  between frames (output.MotionPump): games need continuous motion, one jump
-  per camera frame looked like stutter. Head direction is measured
-  against the face itself (head.py), so leaning or sitting back does not turn
-  the view; straight ahead is calibrated during the first frames (F9 again).
+* Face  - look around, like face mode's cursor: the view follows the head
+  (turn a little = the view turns a little and stays there; turn back = it comes
+  back), with no dead zone. Past the edge of the range (look_range, about 12
+  degrees) it keeps turning, faster the further you turn, so you can turn
+  around. Up/down has its own range: a nod changes the measure about 3x less
+  than a turn (tools/check_head_signal.py). Jitter smaller than look_deadzone is
+  taken up as slack. The motion is spread into small steady moves at 120 per
+  second between camera frames (output.MotionPump): games need continuous input.
+  Head direction is measured against the face itself (head.py), so leaning or
+  sitting back does not turn the view; straight ahead is calibrated during the
+  first frames (F9 again).
 * Left hand  - walking. Where the left hand is, measured from the face in face
   widths, compared with its rest place (learnt when the hand first appears):
   up/down/left/right of it -> W/S/A/D. Any left-hand pose walks; fist = sprint,
@@ -132,19 +135,20 @@ def stick_vector(offset: tuple[float, float], deadzone: float, full: float
     return offset[0] / mag * scaled, offset[1] / mag * scaled
 
 
-class FaceStick:
-    """Head turn -> look joystick in -1..1 (x + = right, y + = down).
+class HeadLook:
+    """Head direction -> game view, the way face mode's cursor follows the nose.
 
-    Dead zone with hysteresis per axis: an axis starts moving beyond the dead
-    zone and stops only when back inside 70 % of it, so noise near the edge of
-    the dead zone cannot make the view twitch left-right.
+    update() returns (dx, dy, vx, vy): how far the view moves this frame to follow
+    the head (pixels), and the speed of continuous turning past the range edge
+    (pixels per second). x + = right, y + = down.
     """
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.head = HeadTracker()
-        self.engaged = [False, False]
-        self.value = (0.0, 0.0)
+        self.held: list[float] | None = None      # head position after the slack
+        self.pos = (0.0, 0.0)                     # where following has put the view (pixels)
+        self.value = (0.0, 0.0)                   # head turn in ranges: +-1 = edge
 
     @property
     def calibrating(self) -> bool:
@@ -152,28 +156,32 @@ class FaceStick:
 
     def recalibrate(self) -> None:
         self.head.recalibrate()
-        self.engaged = [False, False]
+        self.held = None
 
-    def _axis(self, i: int, off: float, dz: float) -> float:
+    def update(self, face: Sequence[Point] | None, t: float) -> tuple[float, float, float, float]:
         c = self.cfg
-        m = abs(off)
-        self.engaged[i] = m > (dz * 0.7 if self.engaged[i] else dz)
-        if not self.engaged[i]:
-            return 0.0
-        v = min(1.0, max(0.0, (m - dz * 0.7) / (c.look_range - dz * 0.7))) ** c.look_curve
-        return math.copysign(v, off)
-
-    def update(self, face: Sequence[Point] | None, t: float) -> tuple[float, float]:
         off = self.head.update(face, t)
-        if off is None:
-            self.engaged = [False, False]
-            self.value = (0.0, 0.0)
-            return self.value
-        dz = self.cfg.look_deadzone
-        x = self._axis(0, off[0], dz)
-        y = self._axis(1, off[1], dz * 1.3)          # nodding is noisier than turning
-        self.value = (x, -y if self.cfg.look_invert_y else y)
-        return self.value
+        if off is None:                           # no face / calibrating: stop, no jump later
+            self.held, self.value = None, (0.0, 0.0)
+            return 0.0, 0.0, 0.0, 0.0
+        first = self.held is None
+        if first:
+            self.held = list(off)
+        else:
+            for i in (0, 1):                      # slack: small back-and-forth does nothing
+                if off[i] - self.held[i] > c.look_deadzone:
+                    self.held[i] = off[i] - c.look_deadzone
+                elif self.held[i] - off[i] > c.look_deadzone:
+                    self.held[i] = off[i] + c.look_deadzone
+        u = self.held[0] / c.look_range
+        v = self.held[1] / c.look_range_y * (-1 if c.look_invert_y else 1)
+        self.value = (u, v)
+        pos = (max(-1.0, min(1.0, u)) * c.look_follow, max(-1.0, min(1.0, v)) * c.look_follow)
+        dx, dy = (0.0, 0.0) if first else (pos[0] - self.pos[0], pos[1] - self.pos[1])
+        self.pos = pos
+        vx, vy = (math.copysign(min(1.0, max(0.0, abs(a) - 1) / c.look_edge) ** c.look_curve, a)
+                  * c.look_speed for a in (u, v))
+        return dx, dy, vx, vy
 
 
 class GameControl:
@@ -185,10 +193,10 @@ class GameControl:
         self.right = PoseAction(cfg.game_right_poses, cfg.pose_hold)
         self.left_pose, self.right_pose = PoseTracker(cfg.thumb_out), PoseTracker(cfg.thumb_out)
         self.stick = BodyStick()
-        self.look = FaceStick(cfg)
+        self.look = HeadLook(cfg)
         self.keys: list[str] = []         # keys this controller holds down
         self.buttons: list[str] = []      # mouse buttons this controller holds down
-        self.velocity = (0.0, 0.0)        # look speed sent last (pixels per second)
+        self.velocity = (0.0, 0.0)        # continuous turn speed sent last (pixels per second)
         self.walk_held: set[str] = set()
 
     def recalibrate(self) -> None:
@@ -214,9 +222,9 @@ class GameControl:
 
     def update(self, obs: AirObservation | None, size: tuple[int, int], t: float) -> list[Command]:
         obs = obs or AirObservation()
-        lx, ly = self.look.update(obs.face, t)
-        self.velocity = (lx * self.cfg.look_speed, ly * self.cfg.look_speed)
-        out: list[Command] = [LookVelocity(*self.velocity)]   # every frame: keeps the pump alive
+        dx, dy, vx, vy = self.look.update(obs.face, t)
+        self.velocity = (vx, vy)
+        out: list[Command] = [LookVelocity(vx, vy, dx, dy)]   # every frame: keeps the pump alive
 
         lp, rp = obs.hands.get("left"), obs.hands.get("right")
         la, ledge = self.left.update(self.left_pose.update(lp, obs.world.get("left")), t)
@@ -265,7 +273,8 @@ class GameControl:
     def status(self) -> list[str]:
         held = self.keys + [f"mouse {b}" for b in self.buttons]
         look = ("CALIBRATING - look at the middle of the screen" if self.look.calibrating else
-                f"look x {self.look.value[0]:+.2f} y {self.look.value[1]:+.2f}")
+                f"look x {self.look.value[0]:+.2f} y {self.look.value[1]:+.2f} "
+                f"(+-1 = edge, turns past it)")
         rest = "learning rest place" if self.stick.rest is None else (
             f"offset x {self.stick.offset[0]:+.2f} y {self.stick.offset[1]:+.2f}")
         return [f"mode: game   {look}",

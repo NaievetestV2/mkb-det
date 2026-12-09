@@ -47,10 +47,16 @@ class Config:
     writing_poses: dict = field(default_factory=lambda: dict(WRITING_HAND_DEFAULT))
     other_poses: dict = field(default_factory=lambda: dict(OTHER_HAND_DEFAULT))
     # --- game / gamepad modes (user-requested extension) ---
-    look_speed: float = 900.0    # mouse pixels per second when the head is turned look_range or more
-    look_deadzone: float = 0.04  # head turn (nose offset in face widths) that does nothing
-    look_range: float = 0.16     # head turn that gives full speed
-    look_curve: float = 1.6      # >1 = finer control near the centre
+    # look: the view follows the head like face mode's cursor follows the nose; past the edge
+    # of the range it keeps turning (so you can turn around). Head turn is in face widths
+    # (head.head_angles); measured on a real face: ~0.013 per degree left/right, ~0.0046 up/down.
+    look_follow: float = 600.0   # mouse pixels the view moves for a head turn of look_range
+    look_range: float = 0.16     # left/right head turn (face widths, ~12 deg) where following ends
+    look_range_y: float = 0.06   # up/down nod (face widths, ~13 deg) where following ends
+    look_edge: float = 0.5       # extra turn past the range (share of it) that gives full speed
+    look_speed: float = 900.0    # mouse pixels per second of continuous turning at full speed
+    look_curve: float = 1.0      # >1 = slower start of the continuous turning
+    look_deadzone: float = 0.004 # slack: head jitter smaller than this (face widths) is ignored
     look_invert_y: bool = False
     walk_deadzone: float = 0.35  # left hand offset from its rest place (face widths) before walking
     walk_range: float = 1.0      # (game mode) hand offset that counts as a full push
@@ -71,6 +77,7 @@ class Config:
     def validate(self) -> None:
         positive = ("pinch", "ear", "mar", "gain", "scroll_step", "min_cutoff", "d_cutoff",
                     "commit_gap", "thumb_out", "min_ink", "look_speed", "look_range",
+                    "look_range_y", "look_follow", "look_edge",
                     "look_curve", "walk_deadzone", "walk_range", "head_range_x", "head_range_y",
                     "wink_ratio", "wink_open", "stick_range", "trigger_range")
         for name in positive:
@@ -90,8 +97,9 @@ class Config:
             raise ValueError(f"config 'writing_hand' must be 'right' or 'left', got {self.writing_hand!r}")
         if self.charset not in CHARSETS:
             raise ValueError(f"config 'charset' must be one of {sorted(CHARSETS)}, got {self.charset!r}")
-        if self.look_deadzone >= self.look_range:
-            raise ValueError("config 'look_deadzone' must be smaller than 'look_range'")
+        if self.look_deadzone >= min(self.look_range, self.look_range_y):
+            raise ValueError("config 'look_deadzone' must be smaller than 'look_range' and "
+                             "'look_range_y'")
         if self.wink_ratio >= self.wink_open:
             raise ValueError("config 'wink_ratio' must be smaller than 'wink_open'")
         if self.stick_deadzone >= self.stick_range:

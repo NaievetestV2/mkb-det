@@ -5,6 +5,7 @@ program run with --dry-run, without touching the real cursor.
 """
 from __future__ import annotations
 
+import math
 import sys
 import threading
 import time
@@ -136,12 +137,15 @@ class RecordingBackend:
 
 
 class MotionPump:
-    """Turns a look speed (pixels per second) into small relative mouse moves at a
-    steady `rate` per second, between camera frames.
+    """Turns game-mode look commands into small relative mouse moves at a steady
+    `rate` per second, between camera frames.
 
-    tick(now) does the arithmetic (sub-pixel remainders are kept, so slow turns
-    still move); start() runs it on a background thread. If no new speed arrives
-    for `stale` seconds (camera or program stalled) the motion stops by itself.
+    Two parts: a speed (pixels per second, kept until the next command) and a
+    distance, spread evenly over one camera frame interval (measured), so the view
+    follows the head smoothly instead of jumping once per frame. Sub-pixel
+    remainders are kept. tick(now) does the arithmetic; start() runs it on a
+    background thread. If no command arrives for `stale` seconds (camera or
+    program stalled) the speed drops to zero by itself.
     """
 
     def __init__(self, move_rel: Callable[[int, int], None], rate: float = 120.0,
@@ -149,28 +153,44 @@ class MotionPump:
         self.move_rel, self.rate, self.stale, self.clock = move_rel, rate, stale, clock
         self._lock = threading.Lock()
         self.vx = self.vy = 0.0
-        self.set_at = 0.0
+        self.set_at: float | None = None
+        self.period = 1 / 30                    # time between camera frames (smoothed)
         self.last: float | None = None
         self.acc = [0.0, 0.0]
+        self.pending = [0.0, 0.0]               # distance still to cover
+        self.spread = [0.0, 0.0]                # ... at this many pixels per second
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
 
-    def set(self, vx: float, vy: float) -> None:
+    def set(self, vx: float, vy: float, dx: float = 0.0, dy: float = 0.0) -> None:
         with self._lock:
-            if vx == 0 and vy == 0:
-                self.acc = [0.0, 0.0]
-            self.vx, self.vy, self.set_at = vx, vy, self.clock()
+            now = self.clock()
+            if self.set_at is not None:
+                gap = min(max(now - self.set_at, 1 / 120), 0.1)
+                self.period = 0.7 * self.period + 0.3 * gap
+            self.vx, self.vy, self.set_at = vx, vy, now
+            self.pending[0] += dx
+            self.pending[1] += dy
+            self.spread = [abs(self.pending[0]) / self.period, abs(self.pending[1]) / self.period]
+
+    def halt(self) -> None:
+        """Stop at once: no speed, nothing pending."""
+        with self._lock:
+            self.vx = self.vy = 0.0
+            self.acc, self.pending, self.spread = [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]
 
     def tick(self, now: float | None = None) -> tuple[int, int]:
         now = self.clock() if now is None else now
         with self._lock:
             dt = 0.0 if self.last is None else min(max(now - self.last, 0.0), 0.05)
             self.last = now
-            if now - self.set_at > self.stale:
+            if self.set_at is not None and now - self.set_at > self.stale:
                 self.vx = self.vy = 0.0
-                self.acc = [0.0, 0.0]
-            self.acc[0] += self.vx * dt
-            self.acc[1] += self.vy * dt
+            for i, v in enumerate((self.vx, self.vy)):
+                step = math.copysign(min(abs(self.pending[i]), self.spread[i] * dt),
+                                     self.pending[i])
+                self.pending[i] -= step
+                self.acc[i] += v * dt + step
             dx, dy = int(self.acc[0]), int(self.acc[1])     # toward zero, keep the rest
             self.acc[0] -= dx
             self.acc[1] -= dy
@@ -195,7 +215,7 @@ class MotionPump:
             self._thread.start()
 
     def stop(self) -> None:
-        self.set(0.0, 0.0)
+        self.halt()
         if self._thread is not None:
             self._stop.set()
             self._thread.join(timeout=1)
@@ -267,7 +287,7 @@ class Executor:
             if cmd.dx or cmd.dy:
                 self.backend.move_rel(cmd.dx, cmd.dy)
         elif isinstance(cmd, LookVelocity):
-            self._pump().set(cmd.vx, cmd.vy)
+            self._pump().set(cmd.vx, cmd.vy, cmd.dx, cmd.dy)
         elif isinstance(cmd, MouseDown):
             if cmd.button not in self.held_buttons:
                 self.backend.mouse_down(cmd.button)
@@ -291,7 +311,7 @@ class Executor:
     def safe_stop(self) -> None:
         """Never leave a mouse button, key or gamepad input held (exit, pause, crash)."""
         if self.pump is not None:
-            self.pump.set(0.0, 0.0)               # stop turning at once
+            self.pump.halt()                      # stop turning at once
         if self.button_down:
             self.backend.release()
             self.button_down = False
