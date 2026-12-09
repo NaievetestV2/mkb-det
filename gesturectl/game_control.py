@@ -6,88 +6,116 @@ binding is configurable (config.py, game_keymap.py).
 game mode (keyboard + mouse):
 * Face  - look around. Turning the head is a joystick for the camera: the
   further from straight ahead, the faster the view turns (relative mouse motion,
-  which is what pointer-locked browser games read). Straight ahead = still.
-* Left hand  - movement. In the walk pose (open hand) the hand itself is a
-  joystick: move it up/down/left/right from where the pose started -> W/S/A/D.
-  Other poses: sprint/sneak walking, inventory, camera view, pause menu, chat.
-* Right hand - actions: fist = attack/mine (held), point = use/place, V = jump,
-  pinky = drop, hotbar scrolling, pick block.
+  which is what pointer-locked browser games read). Head direction is measured
+  against the face itself (head.py), so leaning or sitting back does not turn
+  the view; straight ahead is calibrated during the first frames (F9 again).
+* Left hand  - walking. Where the left hand is, measured from the face in face
+  widths, compared with its rest place (learnt when the hand first appears):
+  up/down/left/right of it -> W/S/A/D. Any left-hand pose walks; fist = sprint,
+  index = sneak; a few poses are menu keys (inventory, camera view, pause, chat).
+* Right hand - actions: fist = attack/mine (held), point = use/place, V = jump...
 
-gamepad mode (backup): the same body mapping drives a virtual Xbox 360 pad:
-left hand = left stick, face = right stick, poses = buttons and triggers.
+gamepad mode ("imaginary controller"): hold your hands as if holding a pad.
+* Thumbs are the sticks: move a thumb from where it rests -> that stick.
+* Bending an index finger further than at rest -> that analogue trigger;
+  straightening it -> the bumper.
+* Lifting a finger off the grip -> a button (right middle = A, right pinky = B,
+  left middle = X, left pinky = Y); an open hand = Start / Back.
+* The face does nothing.
 
-Safety: everything held is released when a hand leaves the image, on pause and
-on exit (pipeline -> finish(), executor -> safe_stop()).
+Everything held is released when a hand leaves the image, on pause and on exit.
 """
 from __future__ import annotations
 
 import math
+from statistics import median
 from typing import Sequence
 
 from .commands import (Command, KeyDown, KeyUp, MouseDown, MouseUp, MoveBy, PadUpdate, Scroll,
                        Tap)
 from .config import Config
-from .detector import AirObservation
-from .game_keymap import action_keys, pad_buttons
+from .detector import AirObservation, face_width
+from .game_keymap import action_keys
 from .gamepad import NEUTRAL, PadState
-from .geometry import NOSE_TIP, Point
-from .hand_pose import classify_pose
-from .timing import Debouncer
+from .geometry import Point
+from .hand_pose import PoseTracker
+from .head import HeadTracker
 
 PALM = (0, 5, 9, 13, 17)          # wrist + knuckles: steadier than any fingertip
-WALK_ACTIONS = ("walk", "sprint", "sneak", "stick")
+WALK_ACTIONS = ("walk", "sprint", "sneak")
+REST_FRAMES = 8                   # frames averaged to learn a rest position
+
+
+def palm_centre(p: Sequence[Point]) -> Point:
+    return (sum(p[i][0] for i in PALM) / len(PALM), sum(p[i][1] for i in PALM) / len(PALM))
 
 
 class PoseAction:
-    """A hand's pose -> its action, once the pose has been held `hold` seconds."""
+    """A hand's (already steadied) pose -> its action.
 
-    def __init__(self, keymap: dict[str, str], hold: float, stable_frames: int):
-        self.keymap, self.hold = keymap, hold
-        self.debounce: Debouncer[str | None] = Debouncer(None, stable_frames)
+    Walking actions start at once; the others only after the pose has been held
+    `hold` seconds, so passing through a pose on the way to another does nothing.
+    """
+
+    def __init__(self, keymap: dict[str, str], hold: float, default: str = "rest"):
+        self.keymap, self.hold, self.default = keymap, hold, default
         self.pose: str | None = None
         self.since = 0.0
         self.active = "rest"
 
-    def update(self, raw: str | None, t: float) -> tuple[str, bool]:
+    def action(self, pose: str | None) -> str:
+        return self.keymap.get(pose, self.default) if pose else "rest"
+
+    def update(self, pose: str | None, t: float) -> tuple[str, bool]:
         """Returns (active action, True on the frame it became active)."""
-        if raw is None:                   # hand gone: let go at once, no debounce
-            self.debounce.force(None)
-        pose = self.debounce.update(raw)
+        action = self.action(pose)
         if pose != self.pose:
             self.pose, self.since, self.active = pose, t, "rest"
-        action = self.keymap.get(pose, "rest") if pose else "rest"
+            if action in WALK_ACTIONS:
+                self.active = action
+                return action, True
         if self.active == "rest" and action != "rest" and t - self.since >= self.hold:
             self.active = action
             return action, True
         return self.active, False
 
     def reset(self) -> None:
-        self.debounce.force(None)
         self.pose, self.active = None, "rest"
 
 
-class HandStick:
-    """Palm position relative to where the walk pose started, in image heights.
+class BodyStick:
+    """Left hand position relative to the face, minus its learnt rest place.
 
-    x is mirrored (as the user sees the preview): + = right, + y = down.
+    Units are face widths, so it works the same at 30 cm and at 2 m, and moving
+    the whole body does not count. x + = the user's right, y + = down.
     """
 
     def __init__(self) -> None:
-        self.anchor: tuple[float, float] | None = None
+        self.rest: Point | None = None
+        self.samples: list[Point] = []
+        self.ref: tuple[float, float, float] | None = None     # nose x, nose y, face width
         self.offset = (0.0, 0.0)
 
-    def update(self, p: Sequence[Point] | None, size: tuple[int, int], active: bool
-               ) -> tuple[float, float]:
-        if not active or not p:
-            self.anchor, self.offset = None, (0.0, 0.0)
+    def recalibrate(self) -> None:
+        self.rest, self.samples = None, []
+
+    def update(self, p: Sequence[Point] | None, face: Sequence[Point] | None,
+               active: bool) -> Point:
+        if face:
+            self.ref = (face[1][0], face[1][1], face_width(face) or 1.0)
+        if not active or not p or self.ref is None:
+            self.offset = (0.0, 0.0)
             return self.offset
-        w, h = size
-        cx = sum(p[i][0] for i in PALM) / len(PALM)
-        cy = sum(p[i][1] for i in PALM) / len(PALM)
-        pos = ((w - cx) / h, cy / h)
-        if self.anchor is None:
-            self.anchor = pos
-        self.offset = (pos[0] - self.anchor[0], pos[1] - self.anchor[1])
+        nx, ny, fw = self.ref
+        cx, cy = palm_centre(p)
+        pos = ((nx - cx) / fw, (cy - ny) / fw)          # unmirrored image: user's right = image left
+        if self.rest is None:
+            self.samples.append(pos)
+            if len(self.samples) < REST_FRAMES:
+                self.offset = (0.0, 0.0)
+                return self.offset
+            self.rest = (median(s[0] for s in self.samples), median(s[1] for s in self.samples))
+        self.offset = (pos[0] - self.rest[0], pos[1] - self.rest[1])
         return self.offset
 
 
@@ -102,78 +130,77 @@ def stick_vector(offset: tuple[float, float], deadzone: float, full: float
 
 
 class FaceStick:
-    """Head turn -> look joystick in -1..1 (x + = right, y + = down)."""
+    """Head turn -> look joystick in -1..1 (x + = right, y + = down).
+
+    Dead zone with hysteresis per axis: an axis starts moving beyond the dead
+    zone and stops only when back inside 70 % of it, so noise near the edge of
+    the dead zone cannot make the view twitch left-right.
+    """
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        self.neutral: tuple[float, float] | None = None
+        self.head = HeadTracker()
+        self.engaged = [False, False]
         self.value = (0.0, 0.0)
 
-    def recalibrate(self) -> None:
-        self.neutral = None
+    @property
+    def calibrating(self) -> bool:
+        return self.head.calibrating
 
-    def _axis(self, off: float) -> float:
+    def recalibrate(self) -> None:
+        self.head.recalibrate()
+        self.engaged = [False, False]
+
+    def _axis(self, i: int, off: float, dz: float) -> float:
         c = self.cfg
         m = abs(off)
-        if m <= c.look_deadzone:
+        self.engaged[i] = m > (dz * 0.7 if self.engaged[i] else dz)
+        if not self.engaged[i]:
             return 0.0
-        v = min(1.0, (m - c.look_deadzone) / (c.look_range - c.look_deadzone)) ** c.look_curve
+        v = min(1.0, max(0.0, (m - dz * 0.7) / (c.look_range - dz * 0.7))) ** c.look_curve
         return math.copysign(v, off)
 
-    def update(self, face: Sequence[Point] | None, size: tuple[int, int]) -> tuple[float, float]:
-        if not face:
+    def update(self, face: Sequence[Point] | None, t: float) -> tuple[float, float]:
+        off = self.head.update(face, t)
+        if off is None:
+            self.engaged = [False, False]
             self.value = (0.0, 0.0)
             return self.value
-        nose = (face[NOSE_TIP][0] / size[0], face[NOSE_TIP][1] / size[1])
-        if self.neutral is None:
-            self.neutral = nose
-        # unmirrored camera: the user turning right moves the nose to smaller x
-        x = self._axis(-(nose[0] - self.neutral[0]))
-        y = self._axis(nose[1] - self.neutral[1])
+        dz = self.cfg.look_deadzone
+        x = self._axis(0, off[0], dz)
+        y = self._axis(1, off[1], dz * 1.3)          # nodding is noisier than turning
         self.value = (x, -y if self.cfg.look_invert_y else y)
         return self.value
 
 
-class _TwoHandBase:
-    left_map: dict[str, str]
-    right_map: dict[str, str]
+class GameControl:
+    """Keyboard + mouse output."""
 
-    def __init__(self, cfg: Config, left_map: dict[str, str], right_map: dict[str, str]):
+    def __init__(self, cfg: Config):
         self.cfg = cfg
-        self.left = PoseAction(left_map, cfg.pose_hold, cfg.stable_frames)
-        self.right = PoseAction(right_map, cfg.pose_hold, cfg.stable_frames)
-        self.stick = HandStick()
+        self.left = PoseAction(cfg.game_left_poses, cfg.pose_hold, default="walk")
+        self.right = PoseAction(cfg.game_right_poses, cfg.pose_hold)
+        self.left_pose, self.right_pose = PoseTracker(cfg.thumb_out), PoseTracker(cfg.thumb_out)
+        self.stick = BodyStick()
         self.look = FaceStick(cfg)
         self.last_t: float | None = None
+        self.keys: list[str] = []         # keys this controller holds down
+        self.buttons: list[str] = []      # mouse buttons this controller holds down
+        self._acc = [0.0, 0.0]            # sub-pixel remainder of the look motion
+        self.walk_held: set[str] = set()
 
     def recalibrate(self) -> None:
         self.look.recalibrate()
-
-    def _dt(self, t: float) -> float:
-        dt = 0.0 if self.last_t is None else min(max(t - self.last_t, 0.0), 0.1)
-        self.last_t = t
-        return dt
-
-    def _hands(self, obs: AirObservation, t: float):
-        lp, rp = obs.hands.get("left"), obs.hands.get("right")
-        la, ledge = self.left.update(classify_pose(lp, self.cfg.thumb_out) if lp else None, t)
-        ra, redge = self.right.update(classify_pose(rp, self.cfg.thumb_out) if rp else None, t)
-        return lp, (la, ledge), (ra, redge)
+        self.stick.recalibrate()
 
     @property
     def gesture(self) -> str:
         return f"left {self.left.pose or '-'} | right {self.right.pose or '-'}"
 
-
-class GameControl(_TwoHandBase):
-    """Keyboard + mouse output."""
-
-    def __init__(self, cfg: Config):
-        super().__init__(cfg, cfg.game_left_poses, cfg.game_right_poses)
-        self.keys: list[str] = []         # keys this controller holds down
-        self.buttons: list[str] = []      # mouse buttons this controller holds down
-        self._acc = [0.0, 0.0]            # sub-pixel remainder of the look motion
-        self.walk_held: set[str] = set()
+    def _dt(self, t: float) -> float:
+        dt = 0.0 if self.last_t is None else min(max(t - self.last_t, 0.0), 0.1)
+        self.last_t = t
+        return dt
 
     def _walk_keys(self, offset: tuple[float, float]) -> list[str]:
         """W/A/S/D per axis, with hysteresis so a hand near the edge does not flicker."""
@@ -193,7 +220,7 @@ class GameControl(_TwoHandBase):
         dt = self._dt(t)
         out: list[Command] = []
 
-        lx, ly = self.look.update(obs.face, size)
+        lx, ly = self.look.update(obs.face, t)
         for i, v in enumerate((lx, ly)):
             self._acc[i] += v * self.cfg.look_speed * dt
         dx, dy = int(self._acc[0]), int(self._acc[1])     # truncate toward zero, keep the rest
@@ -204,8 +231,10 @@ class GameControl(_TwoHandBase):
         if obs.face is None:
             self._acc = [0.0, 0.0]
 
-        lp, (la, ledge), (ra, redge) = self._hands(obs, t)
-        offset = self.stick.update(lp, size, la in WALK_ACTIONS)
+        lp, rp = obs.hands.get("left"), obs.hands.get("right")
+        la, ledge = self.left.update(self.left_pose.update(lp, obs.world.get("left")), t)
+        ra, redge = self.right.update(self.right_pose.update(rp, obs.world.get("right")), t)
+        offset = self.stick.update(lp, obs.face, la in WALK_ACTIONS)
         want_keys: list[str] = []
         want_buttons: list[str] = []
         for action, edge in ((la, ledge), (ra, redge)):
@@ -240,55 +269,122 @@ class GameControl(_TwoHandBase):
         self.keys, self.buttons, self.walk_held = [], [], set()
         self.left.reset()
         self.right.reset()
-        self.stick.update(None, (1, 1), False)
+        self.left_pose.reset()
+        self.right_pose.reset()
         self._acc = [0.0, 0.0]
         self.last_t = None
         return out
 
     def status(self) -> list[str]:
         held = self.keys + [f"mouse {b}" for b in self.buttons]
-        return [f"mode: game   look x {self.look.value[0]:+.2f} y {self.look.value[1]:+.2f}",
+        look = ("CALIBRATING - look at the middle of the screen" if self.look.calibrating else
+                f"look x {self.look.value[0]:+.2f} y {self.look.value[1]:+.2f}")
+        rest = "learning rest place" if self.stick.rest is None else (
+            f"offset x {self.stick.offset[0]:+.2f} y {self.stick.offset[1]:+.2f}")
+        return [f"mode: game   {look}",
                 f"left: {self.left.pose or '-'} -> {self.left.active}   "
                 f"right: {self.right.pose or '-'} -> {self.right.active}",
-                f"walk offset x {self.stick.offset[0]:+.2f} y {self.stick.offset[1]:+.2f}"
-                f" (dead zone {self.cfg.walk_deadzone:.2f})",
+                f"walk {rest} (dead zone {self.cfg.walk_deadzone:.2f} face widths)",
                 "HELD: " + (" + ".join(held) if held else "-")]
 
 
-class GamepadControl(_TwoHandBase):
+# --- gamepad: imaginary controller ----------------------------------------------------------
+class PadHand:
+    """One hand on the imaginary controller: thumb -> stick, index -> trigger/bumper,
+    lifted fingers -> buttons. Rest positions are learnt from the first frames."""
+
+    def __init__(self, cfg: Config, fingers: dict[str, str]):
+        self.cfg, self.fingers = cfg, fingers
+        self.pose = PoseTracker(cfg.thumb_out)
+        self.samples: list[tuple[float, float, float]] = []
+        self.rest: tuple[float, float, float] | None = None   # thumb x, thumb y, index curl
+        self.stick = (0.0, 0.0)
+        self.trigger = 0.0
+        self.buttons: set[str] = set()
+
+    def recalibrate(self) -> None:
+        self.samples, self.rest = [], None
+
+    @staticmethod
+    def thumb(p: Sequence[Point]) -> Point:
+        """Thumb tip relative to the index knuckle, in hand sizes (image axes)."""
+        size = max(math.dist(p[0], p[9]), math.dist(p[5], p[17])) or 1.0
+        return ((p[4][0] - p[5][0]) / size, (p[4][1] - p[5][1]) / size)
+
+    def update(self, p: Sequence[Point] | None, w=None) -> None:
+        self.stick, self.trigger, self.buttons = (0.0, 0.0), 0.0, set()
+        self.pose.update(p, w)
+        if not p:
+            return
+        tx, ty = self.thumb(p)
+        curl = self.pose.curls.get("index", 0.0)
+        if self.rest is None:
+            self.samples.append((tx, ty, curl))
+            if len(self.samples) < REST_FRAMES:
+                return
+            self.rest = tuple(median(s[i] for s in self.samples) for i in range(3))  # type: ignore[assignment]
+        c, (rx, ry, rc) = self.cfg, self.rest
+        # unmirrored camera: thumb moving to the user's right = image left
+        self.stick = stick_vector((-(tx - rx), ty - ry), c.stick_deadzone, c.stick_range)
+        state = self.pose.state                       # thumb, index, middle, ring, pinky
+        if "index" in self.pose.curls:
+            bend = curl - rc
+            self.trigger = max(0.0, min(1.0, (bend - 10.0) / c.trigger_range))
+            straightened = bend < -35.0
+        else:                                          # no 3D points: index state only
+            straightened = False
+            self.trigger = 0.0 if state[1] else 1.0
+        if all(state[1:]):
+            if "open" in self.fingers:
+                self.buttons.add(self.fingers["open"])
+            self.trigger = 0.0
+            return
+        for i, finger in ((2, "middle"), (3, "ring"), (4, "pinky")):
+            if state[i] and finger in self.fingers:
+                self.buttons.add(self.fingers[finger])
+        if straightened and "index" in self.fingers:
+            self.buttons.add(self.fingers["index"])
+
+
+class GamepadControl:
     """Virtual Xbox 360 pad output: one PadUpdate per frame."""
 
     def __init__(self, cfg: Config):
-        super().__init__(cfg, cfg.pad_left_poses, cfg.pad_right_poses)
+        self.cfg = cfg
+        self.left = PadHand(cfg, cfg.pad_left_fingers)
+        self.right = PadHand(cfg, cfg.pad_right_fingers)
         self.state = NEUTRAL
+
+    @property
+    def gesture(self) -> str:
+        return f"left {self.left.pose.pose or '-'} | right {self.right.pose.pose or '-'}"
+
+    def recalibrate(self) -> None:
+        self.left.recalibrate()
+        self.right.recalibrate()
 
     def update(self, obs: AirObservation | None, size: tuple[int, int], t: float) -> list[Command]:
         obs = obs or AirObservation()
-        self._dt(t)
-        rx, ry = self.look.update(obs.face, size)
-        lp, (la, _), (ra, _) = self._hands(obs, t)
-        offset = self.stick.update(lp, size, la in WALK_ACTIONS)
-        lx, ly = stick_vector(offset, self.cfg.walk_deadzone, self.cfg.walk_range)
-        buttons: set[str] = set()
-        for action in (la, ra):
-            if action == "sprint":
-                buttons.add("ls")
-            elif action.startswith("pad:"):
-                buttons.update(pad_buttons(action))
-        self.state = PadState(lx, ly, rx, ry, frozenset(buttons))
+        self.left.update(obs.hands.get("left"), obs.world.get("left"))
+        self.right.update(obs.hands.get("right"), obs.world.get("right"))
+        self.state = PadState(*self.left.stick, *self.right.stick,
+                              frozenset(self.left.buttons | self.right.buttons),
+                              lt=self.left.trigger, rt=self.right.trigger)
         return [PadUpdate(self.state)]
 
     def finish(self) -> list[Command]:
-        self.left.reset()
-        self.right.reset()
-        self.stick.update(None, (1, 1), False)
-        self.last_t = None
+        for h in (self.left, self.right):
+            h.pose.reset()
         self.state = NEUTRAL
         return [PadUpdate(NEUTRAL)]
 
     def status(self) -> list[str]:
         s = self.state
-        return [f"mode: gamepad   L ({s.lx:+.2f},{s.ly:+.2f})   R ({s.rx:+.2f},{s.ry:+.2f})",
-                f"left: {self.left.pose or '-'} -> {self.left.active}   "
-                f"right: {self.right.pose or '-'} -> {self.right.active}",
-                "BUTTONS: " + (" ".join(sorted(s.buttons)) or "-")]
+        cal = [n for n, h in (("left", self.left), ("right", self.right)) if h.rest is None]
+        lines = [f"mode: gamepad   L ({s.lx:+.2f},{s.ly:+.2f})   R ({s.rx:+.2f},{s.ry:+.2f})"
+                 f"   LT {s.lt:.2f}  RT {s.rt:.2f}",
+                 "BUTTONS: " + (" ".join(sorted(s.buttons)) or "-")]
+        if cal:
+            lines.insert(0, "CALIBRATING " + " + ".join(cal)
+                         + " hand: hold the imaginary controller still, thumbs resting")
+        return lines

@@ -29,3 +29,105 @@ def extended(p: Sequence[Point], thumb_out: float) -> tuple[bool, bool, bool, bo
 
 def classify_pose(p: Sequence[Point], thumb_out: float) -> str:
     return pose_name(extended(p, thumb_out))
+
+
+# --- 3D pose tracking (air / game / gamepad modes) ------------------------------------------
+# The 2D rule above breaks when the hand is turned, seen from below (camera under the screen)
+# or far away. MediaPipe also gives "world" landmarks: metric 3D points of the hand. Bending
+# angles between finger bones in 3D do not depend on where the camera is. Measured on the
+# MediaPipe sample photos: straight fingers bend 41-52 degrees in total (wrist->MCP->PIP->DIP
+# ->tip), curled ones 178-259; thumb tip to middle knuckle / palm width: tucked 0.57-0.77,
+# raised 1.2.
+import math as _math
+from collections import Counter as _Counter, deque as _deque
+
+FINGER_CHAINS = {"index": (0, 5, 6, 7, 8), "middle": (0, 9, 10, 11, 12),
+                 "ring": (0, 13, 14, 15, 16), "pinky": (0, 17, 18, 19, 20)}
+CURL_STRAIGHT, CURL_BENT = 95.0, 130.0      # hysteresis: extended below 95, curled above 130
+THUMB_IN, THUMB_OUT = 0.85, 1.0             # hysteresis on the 3D thumb ratio
+PINCH_ON, PINCH_OFF = 0.35, 0.5             # thumb tip - index tip / palm width: "pinch" pose
+PINCH_MAX_INDEX_CURL = 175.0
+
+
+def _sub(a, b):
+    return [a[i] - b[i] for i in range(len(a))]
+
+
+def _angle(u, v) -> float:
+    nu = _math.sqrt(sum(x * x for x in u))
+    nv = _math.sqrt(sum(x * x for x in v))
+    if nu == 0 or nv == 0:
+        return 0.0
+    c = sum(a * b for a, b in zip(u, v)) / (nu * nv)
+    return _math.degrees(_math.acos(max(-1.0, min(1.0, c))))
+
+
+def finger_curl(w, chain) -> float:
+    """Sum of bending angles along a finger (degrees): ~45 straight, ~180-260 curled."""
+    pts = [w[i] for i in chain]
+    return sum(_angle(_sub(pts[i], pts[i - 1]), _sub(pts[i + 1], pts[i]))
+               for i in range(1, len(pts) - 1))
+
+
+def thumb_ratio_3d(w) -> float:
+    palm = _math.dist(w[5], w[17])
+    return _math.dist(w[4], w[9]) / palm if palm > 0 else 0.0
+
+
+class PoseTracker:
+    """One hand: landmarks -> a steady pose name.
+
+    * 3D finger angles when world landmarks are given, the 2D rule otherwise;
+    * per-finger hysteresis, so a finger near the threshold does not flicker;
+    * majority vote over the last `window` frames: a pose must win `need` of them.
+    """
+
+    def __init__(self, thumb_out_2d: float = 0.6, window: int = 5, need: int = 3):
+        self.thumb_out_2d = thumb_out_2d
+        self.state = [False] * 5                    # thumb, index, middle, ring, pinky
+        self.votes: _deque = _deque(maxlen=window)
+        self.need = need
+        self.pose: str | None = None
+        self.curls: dict[str, float] = {}
+        self.pinched = False
+
+    def reset(self) -> None:
+        self.votes.clear()
+        self.pose = None
+        self.curls = {}
+        self.pinched = False
+
+    def raw(self, p, w=None) -> str:
+        if w is not None and len(w) >= 21:
+            self.curls = {f: finger_curl(w, c) for f, c in FINGER_CHAINS.items()}
+            for i, f in enumerate(("index", "middle", "ring", "pinky"), start=1):
+                c = self.curls[f]
+                self.state[i] = c < CURL_STRAIGHT if not self.state[i] else c < CURL_BENT
+            t = thumb_ratio_3d(w)
+            self.curls["thumb_ratio"] = t
+            self.state[0] = t > THUMB_OUT if not self.state[0] else t > THUMB_IN
+        else:
+            self.curls = {}
+            self.state = list(extended(p, self.thumb_out_2d))
+        q = w if w is not None and len(w) >= 21 else p
+        palm = _math.dist(q[5], q[17])
+        pr = _math.dist(q[4], q[8]) / palm if palm > 0 else 9.0
+        self.curls["pinch_ratio"] = pr
+        # in a fist the thumb also lies near the index tip (0.33 on the sample photo):
+        # a pinch needs the index finger only partly bent (fist: 220 degrees)
+        open_index = (self.curls["index"] < PINCH_MAX_INDEX_CURL if "index" in self.curls
+                      else _math.dist(p[8], p[0]) > _math.dist(p[5], p[0]))
+        self.pinched = open_index and pr < (PINCH_OFF if self.pinched else PINCH_ON)
+        if self.pinched:
+            return "pinch"
+        return pose_name(tuple(self.state))         # type: ignore[arg-type]
+
+    def update(self, p, w=None) -> str | None:
+        if p is None:
+            self.reset()
+            return None
+        self.votes.append(self.raw(p, w))
+        best, n = _Counter(self.votes).most_common(1)[0]
+        if n >= self.need or self.pose is None:    # the first frame answers at once
+            self.pose = best
+        return self.pose

@@ -196,6 +196,7 @@ class Hand:
     points: np.ndarray     # (21, 2) image pixels
     right_score: float     # model's probability of a right hand (selfie/mirrored convention)
     presence: float
+    world: np.ndarray | None = None   # (21, 3) metric 3D points (hand-centred)
 
     @property
     def label(self) -> str:
@@ -225,7 +226,8 @@ class HandTracker:
         if presence < self.presence_threshold:
             return None
         pts = lm @ to_img[:, :2].T + to_img[:, 2]
-        return Hand(pts, right, presence)
+        world = outs["Identity_3"].reshape(21, 3) if "Identity_3" in outs else None
+        return Hand(pts, right, presence, world)
 
     @staticmethod
     def _roi_from_palm(d: Detection) -> Roi:
@@ -243,7 +245,17 @@ class HandTracker:
         angle = rotation(x0, y0, mid[0], mid[1], 90)
         return roi_from_points(p[list(HAND_ROI_POINTS)], angle).transformed(2.0, -0.1)
 
-    def process(self, img_rgb: np.ndarray) -> list[Hand]:
+    def _palms(self, img_rgb: np.ndarray, box=None) -> list[Detection]:
+        """Palm detections in image pixels; with box (x0, y0, x1, y1) only inside it,
+        at a larger scale (helps when the user is far from the camera)."""
+        if box is None:
+            return self.palm.detect(img_rgb)
+        x0, y0, x1, y1 = box
+        dets = self.palm.detect(np.ascontiguousarray(img_rgb[y0:y1, x0:x1]))
+        off = np.array([x0, y0])
+        return [Detection(d.score, d.box + np.tile(off, 2), d.keypoints + off) for d in dets]
+
+    def process(self, img_rgb: np.ndarray, box=None) -> list[Hand]:
         hands: list[Hand] = []
         for roi in self.rois:                          # tracking
             h = self._landmarks(img_rgb, roi)
@@ -252,7 +264,7 @@ class HandTracker:
         self._frame += 1
         searching = not hands or self._frame % self.search_every == 0
         if len(hands) < self.max_hands and searching:  # look for (more) hands
-            for d in self.palm.detect(img_rgb):
+            for d in self._palms(img_rgb, box):
                 roi = self._roi_from_palm(d)
                 if any(_overlaps(roi, h) for h in hands):
                     continue
@@ -311,10 +323,20 @@ class FaceTracker:
             return None
         return lm @ to_img[:, :2].T + to_img[:, 2]
 
-    def process(self, img_rgb: np.ndarray) -> np.ndarray | None:
+    def _detect(self, img_rgb: np.ndarray, box=None) -> list[Detection]:
+        if box is None:
+            return self.det.detect(img_rgb)
+        x0, y0, x1, y1 = box
+        off = np.array([x0, y0])
+        return [Detection(d.score, d.box + np.tile(off, 2), d.keypoints + off)
+                for d in self.det.detect(np.ascontiguousarray(img_rgb[y0:y1, x0:x1]))]
+
+    def process(self, img_rgb: np.ndarray, box=None) -> np.ndarray | None:
+        """Face landmarks in image pixels; box (x0, y0, x1, y1) limits where a lost face
+        is searched for (zoomed in), tracking always uses the whole image."""
         pts = self._landmarks(img_rgb, self.roi) if self.roi is not None else None
         if pts is None:
-            dets = self.det.detect(img_rgb)
+            dets = self._detect(img_rgb, box)
             if not dets:
                 self.roi = None
                 return None

@@ -38,10 +38,14 @@ class PadState:
     rx: float = 0.0
     ry: float = 0.0
     buttons: frozenset = field(default_factory=frozenset)   # names from PAD_BUTTONS (lt/rt = triggers)
+    lt: float = 0.0          # analogue triggers 0..1 ("lt"/"rt" in buttons = fully pressed)
+    rt: float = 0.0
 
     def clamped(self) -> "PadState":
         return replace(self, lx=_clamp(self.lx), ly=_clamp(self.ly),
-                       rx=_clamp(self.rx), ry=_clamp(self.ry))
+                       rx=_clamp(self.rx), ry=_clamp(self.ry),
+                       lt=1.0 if "lt" in self.buttons else max(0.0, min(1.0, self.lt)),
+                       rt=1.0 if "rt" in self.buttons else max(0.0, min(1.0, self.rt)))
 
 
 NEUTRAL = PadState()
@@ -73,8 +77,8 @@ class VGamepadBackend:
         p = self._pad
         p.left_joystick_float(x_value_float=s.lx, y_value_float=-s.ly)
         p.right_joystick_float(x_value_float=s.rx, y_value_float=-s.ry)
-        p.left_trigger_float(value_float=1.0 if "lt" in s.buttons else 0.0)
-        p.right_trigger_float(value_float=1.0 if "rt" in s.buttons else 0.0)
+        p.left_trigger_float(value_float=s.lt)
+        p.right_trigger_float(value_float=s.rt)
         want = {b for b in s.buttons if b in _VG_BUTTON}
         for b in want - self._pressed:
             p.press_button(button=getattr(self._vg.XUSB_BUTTON, _VG_BUTTON[b]))

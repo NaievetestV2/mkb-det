@@ -11,8 +11,12 @@ WARN = (0, 165, 255)
 INK = (60, 60, 255)    # red pen trail (air mode)
 
 
+PREVIEW_WIDTH = 800    # larger camera images (1280x720 in two-hand modes) are shown smaller
+
+
 def draw(frame, points, status_lines: list[str], paused: bool = False, ink=()):
-    """Draw on `frame` in place, then return a mirrored copy for display."""
+    """Draw on `frame` in place, then return a mirrored copy for display (at most
+    PREVIEW_WIDTH wide: a smaller window and less work per frame)."""
     for x, y in points or ():
         cv2.circle(frame, (int(x), int(y)), 2, DOT, -1)
     for stroke in ink:
@@ -22,6 +26,9 @@ def draw(frame, points, status_lines: list[str], paused: bool = False, ink=()):
         if len(pts) == 1:
             cv2.circle(frame, pts[0], 4, INK, -1)
     view = cv2.flip(frame, 1)
+    if view.shape[1] > PREVIEW_WIDTH:
+        h = round(view.shape[0] * PREVIEW_WIDTH / view.shape[1])
+        view = cv2.resize(view, (PREVIEW_WIDTH, h), interpolation=cv2.INTER_AREA)
     y = 24
     for line in status_lines:
         cv2.putText(view, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3, cv2.LINE_AA)

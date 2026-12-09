@@ -54,6 +54,7 @@ class Pipeline:
         self.mode, self.detector, self.executor, self.cfg = mode, detector, executor, cfg
         self.control = control or make_controller(mode, cfg)
         self.paused = False
+        self.recorder = None                        # recording.Recorder (--record)
 
     def set_paused(self, paused: bool) -> None:
         if paused and not self.paused:
@@ -83,6 +84,8 @@ class Pipeline:
 
     def _process_air(self, obs: AirObservation | None, size, t: float) -> FrameResult:
         c = self.control
+        if self.recorder is not None:
+            self.recorder.write(t, size, obs)
         points = obs.all_points() if obs else None
         if self.paused:
             return FrameResult(points, [], [f"mode: {self.mode}"], [], getattr(c, "message", ""))
@@ -107,5 +110,7 @@ class Pipeline:
         return lines
 
     def shutdown(self) -> None:
+        if self.recorder is not None:
+            self.recorder.close()
         self.executor.execute_all(self.control.finish(), 0.0)
         self.executor.safe_stop()

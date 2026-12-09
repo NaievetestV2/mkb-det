@@ -13,6 +13,9 @@ Actions:
     lang         switch the written language English <-> Thai
     num          switch digit writing on / off
     fix          replace the last written character with the next best guess
+    mouse:<b>    hold a mouse button (left, right, middle) while the pose is held
+
+Besides finger sets there is the pose "pinch": thumb tip touching the index tip.
 
 The defaults below are a starting point; every entry can be changed in the
 config file ("left_poses" / "right_poses"). Mapping for the hand that does not
@@ -28,6 +31,7 @@ SIMPLE_ACTIONS = ("pen", "rest", "lang", "num", "fix")
 # The hand that does NOT write: modifiers and editing keys, held as long as the pose.
 OTHER_HAND_DEFAULT: dict[str, str] = {
     "open": "rest",
+    "pinch": "mouse:right",
     "fist": "key:shift",
     "thumb": "key:ctrl",
     "thumb+pinky": "key:alt",
@@ -45,6 +49,7 @@ OTHER_HAND_DEFAULT: dict[str, str] = {
 # The writing hand: index finger = pen; other poses type punctuation, but only
 # when no unfinished letter is waiting (so pen-up poses between strokes are safe).
 WRITING_HAND_DEFAULT: dict[str, str] = {
+    "pinch": "mouse:left",                  # click (hold = drag) while not writing
     "index": "pen",
     "thumb+index": "pen",
     "open": "rest",
@@ -72,7 +77,7 @@ def pose_name(extended: tuple[bool, bool, bool, bool, bool]) -> str:
 
 def canonical_pose(name: str) -> str:
     """Accept any finger order ("middle+index") and return the canonical spelling."""
-    if name in ("fist", "open"):
+    if name in ("fist", "open", "pinch"):
         return name
     parts = name.split("+")
     if not parts or any(p not in FINGERS for p in parts) or len(set(parts)) != len(parts):
@@ -91,8 +96,10 @@ def validate_action(action: str, writing: bool) -> None:
         return
     if sep and kind == "text" and arg:
         return
+    if sep and kind == "mouse" and arg in ("left", "right", "middle"):
+        return
     raise ValueError(f"unknown action {action!r}: use {', '.join(SIMPLE_ACTIONS)}, "
-                     f"key:<name> or text:<characters>")
+                     f"key:<name>, mouse:<button> or text:<characters>")
 
 
 def action_keys(action: str) -> list[str]:

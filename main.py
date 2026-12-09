@@ -29,8 +29,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("mode", nargs="?", default="hand",
                    choices=("hand", "face", "air", "game", "gamepad"))
     p.add_argument("--camera", type=int, default=0, help="webcam index (default 0)")
-    p.add_argument("--width", type=int, default=640)
-    p.add_argument("--height", type=int, default=480)
+    p.add_argument("--width", type=int, help="camera width (default 640; 1280 in air/game/gamepad)")
+    p.add_argument("--height", type=int, help="camera height (default 480; 720 in air/game/gamepad)")
     p.add_argument("--config", type=Path, help="JSON file with threshold overrides")
     p.add_argument("--write-config", type=Path, metavar="FILE",
                    help="write the default config to FILE and exit")
@@ -45,6 +45,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     air.add_argument("--writing-hand", choices=("right", "left"), help="hand that writes")
     air.add_argument("--teach", metavar="CHARS", default="",
                      help="learn your handwriting: write each of CHARS once, in order")
+    p.add_argument("--record", type=Path, metavar="FILE",
+                   help="air/game/gamepad: save the landmarks (no images) to FILE for replay")
+    air.add_argument("--teach-set", choices=("en", "th", "num"),
+                     help="learn your handwriting for a whole set: write every character once")
     air.add_argument("--user-templates", type=Path, default=ROOT / "user_templates.json",
                      metavar="FILE", help="your taught characters (default: %(default)s)")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -64,6 +68,16 @@ def main(argv=None) -> int:
         if args.writing_hand:
             cfg.writing_hand = args.writing_hand
         args.teach = "".join(args.teach.split())        # "ก ข ค" works too
+        if args.teach_set:
+            from gesturectl.charsets import CHARSETS
+            args.teach += CHARSETS[args.teach_set]
+            cfg.charset = args.teach_set
+        two_hands = args.mode in ("air", "game", "gamepad")
+        # hands are small at 1-2 m: a bigger image helps (use --width 640 --height 480 on slow PCs)
+        args.width = args.width or (1280 if two_hands else 640)
+        args.height = args.height or (720 if two_hands else 480)
+        if args.record and not two_hands:
+            raise ValueError("--record works in air, game and gamepad modes")
         if args.teach and args.mode != "air":
             raise ValueError("--teach only works in air mode")
     except (OSError, ValueError) as exc:
@@ -118,6 +132,10 @@ def main(argv=None) -> int:
         app = App(args.mode, cfg, backend, camera, detector, preview=not args.no_preview,
                   control=control, gamepad=gamepad,
                   global_hotkeys=args.mode in ("air", "game", "gamepad"))
+        if args.record:
+            from gesturectl.recording import Recorder
+            app.pipeline.recorder = Recorder(args.record)
+            print(f"recording landmarks to {args.record}")
     except Exception:
         camera.release()
         detector.close()

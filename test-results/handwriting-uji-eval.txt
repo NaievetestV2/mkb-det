@@ -1,0 +1,7 @@
+11640 samples, 60 writers
+test writers (never seen), top-1 / top-3:
+  font templates (before)            en 48.1% / 70.3% (n=1040)  num 56.5% / 84.0% (n=400)
+  UJI trn writers, 16/char           en 71.1% / 92.2% (n=1040)  num 83.5% / 98.2% (n=400)
+  UJI trn + fonts                    en 71.1% / 92.7% (n=1040)  num 84.0% / 98.2% (n=400)
+  (270 s)
+wrote /home/user/mkb-det/gesturectl/data/handwriting_templates.json (576 templates)

@@ -1,6 +1,7 @@
 """MediaPipe Tasks wrapper: BGR frame -> landmark pixel coordinates."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
@@ -83,10 +84,15 @@ class LandmarkDetector:
 
 
 # --- air mode: both hands + face -------------------------------------------------
+Point3 = tuple[float, float, float]
+FACE_LEFT_EDGE, FACE_RIGHT_EDGE = 234, 454      # face outline at the cheeks (image left/right)
+
+
 @dataclass
 class AirObservation:
     face: list[Point] | None = None
     hands: dict[str, list[Point]] = field(default_factory=dict)   # "left"/"right": the user's own hands
+    world: dict[str, list[Point3]] = field(default_factory=dict)  # same hands, metric 3D (may be empty)
 
     def all_points(self) -> list[Point]:
         pts: list[Point] = list(self.face or [])
@@ -95,25 +101,187 @@ class AirObservation:
         return pts
 
 
+def _centre(pts: Sequence[Point]) -> Point:
+    idx = (0, 5, 9, 13, 17)
+    return (sum(pts[i][0] for i in idx) / 5, sum(pts[i][1] for i in idx) / 5)
+
+
+def face_width(face: Sequence[Point]) -> float:
+    a, b = face[FACE_LEFT_EDGE], face[FACE_RIGHT_EDGE]
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
 def assign_hands(found: Sequence[tuple[str, Sequence[Point]]], swap: bool = False
                  ) -> dict[str, list[Point]]:
-    """Map MediaPipe detections [(label, points), ...] to the user's left/right hand.
+    """Map MediaPipe detections [(label, points), ...] to the user's left/right hand
+    from the handedness labels alone (used when nothing better is known).
 
     MediaPipe labels handedness as if the image were mirrored (selfie view). Our
     frames are not mirrored, so its "Left" is the user's right hand; swap=True is
     for cameras/drivers that already mirror the image. If both detections get the
-    same side (it happens with fast motion), fall back to position: in an
-    unmirrored image the user's right hand is the one further left.
+    same side, fall back to position: in an unmirrored image the user's right hand
+    is the one further left.
     """
     flip = {"Left": "right", "Right": "left"} if not swap else {"Left": "left", "Right": "right"}
     sides = [flip.get(label, "right") for label, _ in found]
     if len(found) == 2 and sides[0] == sides[1]:
-        xs = [sum(x for x, _ in pts) / len(pts) for _, pts in found]
-        right_first = xs[0] < xs[1]
-        if swap:
-            right_first = not right_first
-        sides = ["right", "left"] if right_first else ["left", "right"]
+        sides = _by_position([pts for _, pts in found], swap)
     return {side: list(pts) for side, (_, pts) in zip(sides, found)}
+
+
+def _by_position(hands: Sequence[Sequence[Point]], swap: bool) -> list[str]:
+    """Two hands: in an unmirrored image the user's right hand is the one further left."""
+    right_first = _centre(hands[0])[0] < _centre(hands[1])[0]
+    if swap:
+        right_first = not right_first
+    return ["right", "left"] if right_first else ["left", "right"]
+
+
+class HandSides:
+    """Decides which detected hand is the user's left and which the right.
+
+    The model's handedness label alone was wrong about half the time in use (backs
+    of hands, hands seen from below, distance). Position is far more reliable:
+    * two hands: the one further to the user's right side is the right hand;
+    * one hand: keep the side it had while it was tracked, else use which side of
+      the face it is on, and only when it is right in front of the face, the label.
+    """
+
+    def __init__(self, swap: bool = False):
+        self.swap = swap
+        self.last: dict[str, Point] = {}
+
+    def assign(self, found: Sequence[tuple[str, Sequence[Point]]],
+               face: Sequence[Point] | None = None) -> list[str]:
+        if not found:
+            self.last = {}
+            return []
+        if len(found) >= 2:
+            sides = _by_position([found[0][1], found[1][1]], self.swap) + ["right"] * (len(found) - 2)
+        else:
+            label, pts = found[0]
+            c = _centre(pts)
+            palm = math.dist(pts[5], pts[17]) or 1.0
+            near = [s for s, q in self.last.items() if math.dist(q, c) < 2.0 * palm]
+            if len(near) == 1:
+                sides = near
+            elif face is not None and abs(c[0] - face[1][0]) > 0.5 * face_width(face):
+                user_right = c[0] < face[1][0]          # unmirrored: user's right = image left
+                if self.swap:
+                    user_right = not user_right
+                sides = ["right" if user_right else "left"]
+            else:
+                sides = list(assign_hands(found, self.swap))
+        self.last = {s: _centre(pts) for s, (_, pts) in zip(sides, found)}
+        return sides
+
+
+class SearchRegion:
+    """Where to look for hands: the area around the user's body when the face is small.
+
+    Hand detection works on a 192x192 copy of the whole image, so at 1-2 m a hand is
+    only a few pixels there and is missed. Looking in a box around the body (about
+    11 face widths wide, from above the head down) makes the hand 2-4 times bigger.
+    The box only moves when the face moves noticeably, so tracking is not disturbed.
+    """
+
+    def __init__(self, min_zoom: float = 0.75):
+        self.min_zoom = min_zoom
+        self.box: tuple[int, int, int, int] | None = None
+        self.lost = 0
+
+    def update(self, face: Sequence[Point] | None, size: tuple[int, int]
+               ) -> tuple[int, int, int, int] | None:
+        w, h = size
+        if face is None:
+            self.lost += 1
+            if self.lost > 15:                          # about half a second without a face
+                self.box = None
+            return self.box
+        self.lost = 0
+        fw = face_width(face)
+        nx, ny = face[1]
+        new = (int(max(0, nx - 5.5 * fw)), int(max(0, ny - 3.5 * fw)),
+               int(min(w, nx + 5.5 * fw)), h)
+        if new[2] - new[0] > self.min_zoom * w:         # the body fills the image: no zoom
+            self.box = None
+            return None
+        if self.box is None or max(abs(a - b) for a, b in zip(new, self.box)) > fw:
+            self.box = new
+        return self.box
+
+
+class FaceRegion:
+    """Where to look for the face.
+
+    The face detector shrinks the whole image to 128x128, so a face 1-2 m from the
+    camera becomes ~10 pixels and is not found at all (measured: the sample
+    portrait shrunk to half size in a 1280x720 frame was lost by both engines).
+    Once found, the face is tracked at full resolution, so the detector is only
+    needed to (re)find it. While no face is found this cycles through zoomed-in
+    tiles of the image (full image, 3 tiles of the image height, 6 of half the
+    height), one per frame. The tile where the face is found is kept until the
+    face nears its edge; then a square around the face (at least `margin` face
+    widths) takes its place.
+    """
+
+    def __init__(self, margin: float = 5.0):
+        self.margin = margin
+        self.box: tuple[int, int, int, int] | None = None
+        self.tile = 0
+        self.lost = 0
+        self.size: tuple[int, int] | None = None
+        self.tiles: list[tuple[int, int, int, int] | None] = [None]
+
+    def _make_tiles(self, w: int, h: int) -> None:
+        self.size = (w, h)
+        tiles: list[tuple[int, int, int, int] | None] = [None]
+        for side, rows in ((h, 1), (h // 2, 2)):
+            if side >= w:
+                continue
+            cols = 3
+            for r in range(rows):
+                for c in range(cols):
+                    x0 = round(c * (w - side) / (cols - 1))
+                    y0 = round(r * (h - side) / max(1, rows - 1))
+                    tiles.append((x0, y0, x0 + side, y0 + side))
+        self.tiles = tiles
+
+    def current(self, size: tuple[int, int]) -> tuple[int, int, int, int] | None:
+        if self.size != size:
+            self._make_tiles(*size)
+            self.box, self.tile = None, 0
+        return self.box
+
+    def update(self, face: Sequence[Point] | None, size: tuple[int, int]) -> None:
+        """Call after each frame with the face found (full-image pixels) or None."""
+        w, h = size
+        if face is None:
+            self.lost += 1
+            if self.box is not None and self.box not in self.tiles and self.lost <= 2:
+                return          # just moved: MediaPipe needs a frame to detect again here
+            self.tile = (self.tile + 1) % len(self.tiles)
+            self.box = self.tiles[self.tile]
+            return
+        self.lost = 0
+        fw = face_width(face) or 1.0
+        cx, cy = face[1]
+        side = int(self.margin * fw)
+        if side >= 0.8 * min(w, h):              # face big enough: whole image
+            self.box, self.tile = None, 0
+            return
+        if self.box is not None:
+            # keep the box while the face is well inside it: changing the picture
+            # MediaPipe receives breaks its frame-to-frame tracking
+            x0, y0, x1, y1 = self.box
+            bw, bh = x1 - x0, y1 - y0
+            inside = (x0 + 0.2 * bw < cx < x1 - 0.2 * bw and y0 + 0.2 * bh < cy < y1 - 0.2 * bh)
+            if inside and side < 1.5 * min(bw, bh):
+                return
+            side = max(side, min(bw, bh))
+        x0 = int(min(max(0, cx - side / 2), w - side))
+        y0 = int(min(max(0, cy - side / 2), h - side))
+        self.box = (x0, y0, x0 + side, y0 + side)
 
 
 class AirDetector:
@@ -121,12 +289,16 @@ class AirDetector:
 
     mode = "air"
 
-    def __init__(self, models_dir: str | Path = "models", swap_hands: bool = False):
+    def __init__(self, models_dir: str | Path = "models", swap_hands: bool = False,
+                 zoom: bool = True):
         import mediapipe as mp
         from mediapipe.tasks.python import BaseOptions, vision
 
         self._mp = mp
         self.swap_hands = swap_hands
+        self.sides = HandSides(swap_hands)
+        self.region = SearchRegion() if zoom else None
+        self.face_region = FaceRegion() if zoom else None
         self._hands = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(model_path("hand", models_dir))),
             running_mode=vision.RunningMode.VIDEO, num_hands=2))
@@ -143,17 +315,29 @@ class AirDetector:
 
     def detect(self, frame_bgr, t: float) -> AirObservation:
         import cv2
+        import numpy as np
         h, w = frame_bgr.shape[:2]
-        image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB,
-                               data=cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB))
+        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         ms = self._timestamp_ms(t)
-        hands = self._hands.detect_for_video(image, ms)
-        face = self._face.detect_for_video(image, ms)
-        found = [(handed[0].category_name, [(lm.x * w, lm.y * h) for lm in marks])
-                 for marks, handed in zip(hands.hand_landmarks, hands.handedness)]
-        return AirObservation(
-            face=[(lm.x * w, lm.y * h) for lm in face.face_landmarks[0]] if face.face_landmarks else None,
-            hands=assign_hands(found, self.swap_hands))
+        fbox = self.face_region.current((w, h)) if self.face_region else None
+        fx0, fy0, fx1, fy1 = fbox or (0, 0, w, h)
+        fsub = rgb if fbox is None else np.ascontiguousarray(rgb[fy0:fy1, fx0:fx1])
+        face_res = self._face.detect_for_video(
+            self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=fsub), ms)
+        face = ([(fx0 + lm.x * (fx1 - fx0), fy0 + lm.y * (fy1 - fy0))
+                 for lm in face_res.face_landmarks[0]] if face_res.face_landmarks else None)
+        if self.face_region:
+            self.face_region.update(face, (w, h))
+        box = self.region.update(face, (w, h)) if self.region else None
+        x0, y0, x1, y1 = box or (0, 0, w, h)
+        sub = rgb if box is None else np.ascontiguousarray(rgb[y0:y1, x0:x1])
+        res = self._hands.detect_for_video(
+            self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=sub), ms)
+        cw, ch = x1 - x0, y1 - y0
+        found = [(handed[0].category_name, [(x0 + lm.x * cw, y0 + lm.y * ch) for lm in marks])
+                 for marks, handed in zip(res.hand_landmarks, res.handedness)]
+        worlds = [[(lm.x, lm.y, lm.z) for lm in wl] for wl in res.hand_world_landmarks]
+        return _observation(face, found, worlds, self.sides)
 
     def close(self) -> None:
         for name in ("_hands", "_face"):
@@ -167,6 +351,18 @@ class AirDetector:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+
+def _observation(face, found, worlds, sides: HandSides) -> AirObservation:
+    names = sides.assign(found, face)
+    obs = AirObservation(face=face)
+    for side, (_, pts), world in zip(names, found, worlds or [None] * len(found)):
+        if side in obs.hands:                       # never two hands on one side
+            continue
+        obs.hands[side] = list(pts)
+        if world is not None:
+            obs.world[side] = list(world)
+    return obs
 
 
 # --- OpenCV backend (CPUs without AVX) ---------------------------------------------------
@@ -221,20 +417,31 @@ class CvAirDetector:
 
     mode = "air"
 
-    def __init__(self, models_dir: str | Path = "models", swap_hands: bool = False):
+    def __init__(self, models_dir: str | Path = "models", swap_hands: bool = False,
+                 zoom: bool = True):
         from .cv_landmarks import FaceTracker, HandTracker
         self.swap_hands = swap_hands
+        self.sides = HandSides(swap_hands)
+        self.region = SearchRegion() if zoom else None
+        self.face_region = FaceRegion() if zoom else None
         self._hands = HandTracker(model_path("hand", models_dir), max_hands=2)
         self._face = FaceTracker(model_path("face", models_dir))
 
     def detect(self, frame_bgr, t: float) -> AirObservation:
         import cv2
+        h, w = frame_bgr.shape[:2]
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-        found = [(h.label, [tuple(map(float, p)) for p in h.points])
-                 for h in self._hands.process(rgb)]
-        face = self._face.process(rgb)
-        return AirObservation(face=[tuple(map(float, p)) for p in face] if face is not None else None,
-                              hands=assign_hands(found, self.swap_hands))
+        fbox = self.face_region.current((w, h)) if self.face_region else None
+        pts = self._face.process(rgb, fbox)
+        face = [tuple(map(float, p)) for p in pts] if pts is not None else None
+        if self.face_region:
+            self.face_region.update(face, (w, h))
+        box = self.region.update(face, (w, h)) if self.region else None
+        hands = self._hands.process(rgb, box)
+        found = [(hd.label, [tuple(map(float, p)) for p in hd.points]) for hd in hands]
+        worlds = [[tuple(map(float, p)) for p in hd.world] if hd.world is not None else None
+                  for hd in hands]
+        return _observation(face, found, worlds, self.sides)
 
     def close(self) -> None:
         pass

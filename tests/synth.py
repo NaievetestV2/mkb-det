@@ -74,6 +74,8 @@ def face(left_open=True, right_open=True, mouth_open=False, nose=(0.0, 0.0)):
     pts[78], pts[308] = (300, 320), (340, 320)
     pts[13], pts[14] = (320, 320 - o), (320, 320 + o)
     pts[1] = (320 + nose[0], 270 + nose[1])
+    pts[234], pts[454] = (260.0, 260.0), (380.0, 260.0)      # cheeks (face width 120 px)
+    pts[10], pts[152] = (320.0, 170.0), (320.0, 350.0)       # forehead, chin
     return pts
 
 

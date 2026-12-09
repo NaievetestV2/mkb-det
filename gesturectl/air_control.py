@@ -1,6 +1,8 @@
 """Air mode (user-requested extension; the report has only hand and face modes).
 
-* Face   - moves the mouse and clicks, exactly as face mode (head turn, winks).
+* Face   - moves the mouse (head direction, head.HeadMouse) and clicks (winks).
+  Pinch (thumb tip on index tip) also clicks: writing hand = left button (hold
+  to drag), other hand = right button.
 * Writing hand (right by default) - the index fingertip is a pen: index finger
   out = pen down, any other pose = pen up. A letter is recognised when no ink
   has been added for `commit_gap` seconds, then typed (English, Thai or digits).
@@ -19,16 +21,15 @@ from typing import Sequence
 
 from .air_keymap import action_keys
 from .charsets import CHARSETS, LANGUAGES
-from .commands import Command, KeyDown, KeyUp, Tap, TypeText
+from .commands import Command, KeyDown, KeyUp, MouseDown, MouseUp, Tap, TypeText
 from .config import Config
 from .detector import AirObservation
-from .face_control import FaceControl
 from .filters import OneEuro
 from .geometry import INDEX_TIP, Point
-from .hand_pose import classify_pose
+from .hand_pose import PoseTracker
+from .head import HeadMouse
 from .keys import MODIFIERS
 from .recognizer import Match, Recognizer, to_cloud
-from .timing import Debouncer
 
 EVENTS = ("lang", "num", "fix")
 
@@ -42,13 +43,15 @@ class PoseKeys:
         self.since = 0.0
         self.fired = False
         self.held: list[str] = []
+        self.buttons: list[str] = []
 
     def action(self, pose: str | None) -> str:
         return self.keymap.get(pose, "rest") if pose else "rest"
 
     def release(self) -> list[Command]:
         out: list[Command] = [KeyUp(k) for k in reversed(self.held)]
-        self.held, self.fired = [], False
+        out += [MouseUp(b) for b in self.buttons]
+        self.held, self.buttons, self.fired = [], [], False
         return out
 
     def update(self, pose: str | None, t: float, armed: bool = True
@@ -69,6 +72,9 @@ class PoseKeys:
         if action.startswith("key:"):
             self.held = action_keys(action)
             return out + [KeyDown(k) for k in self.held], []
+        if action.startswith("mouse:"):
+            self.buttons = [action[6:]]
+            return out + [MouseDown(action[6:])], []
         return out, [action]
 
 
@@ -83,13 +89,13 @@ class AirControl:
     def __init__(self, cfg: Config, recognizer: Recognizer, teach: str = "",
                  on_teach=None):
         self.cfg, self.recognizer = cfg, recognizer
-        self.face = FaceControl(cfg)
+        self.face = HeadMouse(cfg)
         self.writing_side = cfg.writing_hand
         self.other_side = "left" if cfg.writing_hand == "right" else "right"
         self.writer = PoseKeys(cfg.writing_poses, cfg.pose_hold)
         self.other = PoseKeys(cfg.other_poses, cfg.pose_hold)
-        self.writer_pose: Debouncer[str | None] = Debouncer(None, cfg.stable_frames)
-        self.other_pose: Debouncer[str | None] = Debouncer(None, cfg.stable_frames)
+        self.writer_pose = PoseTracker(cfg.thumb_out)
+        self.other_pose = PoseTracker(cfg.thumb_out)
         self.charset = cfg.charset
         self.language = cfg.charset if cfg.charset in LANGUAGES else LANGUAGES[0]
         self.strokes: list[list[Point]] = []     # camera-pixel coordinates (unmirrored)
@@ -108,7 +114,7 @@ class AirControl:
     # --- helpers ---------------------------------------------------------------
     @property
     def gesture(self) -> str:
-        return f"write {self.writer_pose.value or '-'} | other {self.other_pose.value or '-'}"
+        return f"write {self.writer_pose.pose or '-'} | other {self.other_pose.pose or '-'}"
 
     @property
     def held_keys(self) -> list[str]:
@@ -204,9 +210,10 @@ class AirControl:
         self.message = f"learned {ch}{nxt}"
         return []
 
-    def _write(self, p: Sequence[Point] | None, size: tuple[int, int], t: float) -> list[Command]:
-        raw = classify_pose(p, self.cfg.thumb_out) if p else None
-        pose = self.writer_pose.update(raw)
+    def _write(self, p: Sequence[Point] | None, size: tuple[int, int], t: float,
+               world=None) -> list[Command]:
+        pose = self.writer_pose.update(p, world)
+        raw = self.writer_pose.votes[-1] if p else None
         # pen down needs the debounced pose; pen up follows the raw pose at once, so a
         # curling finger does not leave a hook at the end of every stroke
         pen = (p is not None and self.writer.action(pose) == "pen"
@@ -235,22 +242,23 @@ class AirControl:
         obs = obs or AirObservation()
         out = self.face.update(obs.face, size, t)
         other = obs.hands.get(self.other_side)
-        pose = self.other_pose.update(classify_pose(other, self.cfg.thumb_out) if other else None)
+        pose = self.other_pose.update(other, obs.world.get(self.other_side))
         cmds, events = self.other.update(pose, t)
         out += cmds
         if any(isinstance(c, KeyDown) and c.key not in MODIFIERS for c in cmds):
             self.last = None                     # a real key moved the text cursor: no fixing
         for e in events:
             out += self._event(e)
-        out += self._write(obs.hands.get(self.writing_side), size, t)
+        out += self._write(obs.hands.get(self.writing_side), size, t,
+                           obs.world.get(self.writing_side))
         return out
 
     def finish(self) -> list[Command]:
         """Release every held key and drop unfinished ink (pause / exit)."""
         self.strokes, self.pen = [], False
         out = self.other.release() + self.writer.release()
-        self.writer_pose.force(None)
-        self.other_pose.force(None)
+        self.writer_pose.reset()
+        self.other_pose.reset()
         self.writer.pose = self.other.pose = None
         return out + self.face.finish()
 
@@ -258,9 +266,9 @@ class AirControl:
         """ASCII lines for the preview overlay."""
         ink = f"ink {len(self.strokes)} stroke(s)" if self.strokes else "no ink"
         lines = [f"mode: air   write: {self.charset}   pen {'DOWN' if self.pen else 'up'}   {ink}",
-                 f"{self.writing_side} hand: {self.writer_pose.value or '-'}   "
-                 f"{self.other_side} hand: {self.other_pose.value or '-'}"
-                 f" -> {self.other.action(self.other_pose.value)}",
+                 f"{self.writing_side} hand: {self.writer_pose.pose or '-'}   "
+                 f"{self.other_side} hand: {self.other_pose.pose or '-'}"
+                 f" -> {self.other.action(self.other_pose.pose)}",
                  f"face: {self.face.gesture}"]
         if self.held_keys:
             lines.append("HELD: " + " + ".join(self.held_keys))

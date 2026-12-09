@@ -23,7 +23,10 @@ from typing import Iterable, Sequence
 import numpy as np
 
 N_POINTS = 32
-DEFAULT_TEMPLATES = Path(__file__).resolve().parent / "data" / "templates.json"
+DATA = Path(__file__).resolve().parent / "data"
+DEFAULT_TEMPLATES = DATA / "templates.json"                    # font skeletons (all charsets)
+HANDWRITING_TEMPLATES = DATA / "handwriting_templates.json"    # real pen data (en, num): UJIpenchars2
+SHARED_TEMPLATES = DATA / "shared_user_templates.json"         # taught samples shipped as default
 Stroke = Sequence[tuple[float, float]]
 
 
@@ -197,9 +200,11 @@ def append_template(path: str | Path, charset: str, label: str, cloud: np.ndarra
 
 
 def load_recognizer(user_templates: str | Path | None = None) -> Recognizer:
-    """Built-in font templates plus the user's own drawings (if the file exists)."""
+    """Font templates + real handwriting + shipped taught samples + the user's own drawings."""
     rec = Recognizer()
-    rec.load(DEFAULT_TEMPLATES)
+    for path in (DEFAULT_TEMPLATES, HANDWRITING_TEMPLATES, SHARED_TEMPLATES):
+        if path.is_file():
+            rec.load(path)
     if user_templates and Path(user_templates).is_file():
         rec.load(user_templates)
     return rec

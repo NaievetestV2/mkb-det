@@ -1,4 +1,5 @@
 """Game mode (keyboard + mouse) and gamepad mode. Hand/face landmarks are SYNTHETIC."""
+import math
 import subprocess
 import sys
 import types
@@ -23,14 +24,23 @@ DT = 1 / 30
 H = synth.SIZE[1]
 
 
+FW = 120.0                       # synth.face() is 120 px wide
+
+
+def to3d(pts):
+    """Flat 'world' points from 2D ones (enough for joint angles in tests)."""
+    return [(x / 1000, y / 1000, 0.0) for x, y in pts]
+
+
 class Driver:
-    def __init__(self, control):
-        self.c, self.t, self.out = control, 0.0, []
+    def __init__(self, control, world=False):
+        self.c, self.t, self.out, self.world = control, 0.0, [], world
 
     def frame(self, left=None, right=None, face=None, n=1):
         for _ in range(n):
             hands = {k: v for k, v in (("left", left), ("right", right)) if v is not None}
-            self.out += self.c.update(AirObservation(face, hands), synth.SIZE, self.t)
+            world = {k: to3d(v) for k, v in hands.items()} if self.world else {}
+            self.out += self.c.update(AirObservation(face, hands, world), synth.SIZE, self.t)
             self.t += DT
         return self
 
@@ -43,16 +53,19 @@ class Driver:
 
 
 def walk_hand(dx_user=0.0, dy=0.0, name="open"):
-    """Left hand moved by (dx_user, dy) pixels as the user sees it (mirrored preview)."""
-    return synth.pose(name, offset=(-dx_user, dy))
+    """Left hand moved by (dx_user, dy) FACE WIDTHS as the user sees it (mirrored preview)."""
+    return synth.pose(name, offset=(-dx_user * FW, dy * FW))
 
 
 def game(**cfg):
     return Driver(GameControl(Config(**cfg)))
 
 
+FACE = synth.face()
+
+
 def start_walking(d, name="open"):
-    return d.frame(left=walk_hand(name=name), n=12)          # pose held -> walk active, anchored
+    return d.frame(left=walk_hand(name=name), face=FACE, n=10)   # rest place learnt
 
 
 # --- pose maps -------------------------------------------------------------------------
@@ -60,7 +73,7 @@ def test_default_maps_are_valid():
     for m in (gk.GAME_LEFT_DEFAULT, gk.GAME_RIGHT_DEFAULT):
         gk.parse_map(m, gk.validate_game_action)
     for m in (gk.PAD_LEFT_DEFAULT, gk.PAD_RIGHT_DEFAULT):
-        gk.parse_map(m, gk.validate_pad_action)
+        gk.parse_fingers(m)
 
 
 @pytest.mark.parametrize("action, ok", [
@@ -76,21 +89,22 @@ def test_validate_game_action(action, ok):
             gk.validate_game_action(action)
 
 
-@pytest.mark.parametrize("action, ok", [
-    ("stick", True), ("sprint", True), ("pad:a", True), ("pad:lt+rt", True), ("pad:up", True),
-    ("pad:z", False), ("pad:", False), ("walk", False), ("key:w", False)])
-def test_validate_pad_action(action, ok):
+@pytest.mark.parametrize("fingers, ok", [
+    ({"middle": "a", "open": "start"}, True), ({"index": "rb", "pinky": "up"}, True),
+    ({"thumb": "a"}, False), ({"middle": "z"}, False), ({"middle": "pad:a"}, False)])
+def test_parse_fingers(fingers, ok):
     if ok:
-        gk.validate_pad_action(action)
+        assert gk.parse_fingers(fingers) == fingers
     else:
         with pytest.raises(ValueError):
-            gk.validate_pad_action(action)
+            gk.parse_fingers(fingers)
 
 
 @pytest.mark.parametrize("bad", [{"walk_keys": "wasdx"}, {"walk_keys": "w a "}, {"sprint_key": "hyper"},
-                                 {"look_deadzone": 0.1, "look_range": 0.05},
-                                 {"walk_deadzone": 0.2}, {"game_left_poses": {"open": "pad:a"}},
-                                 {"pad_right_poses": {"fist": "mouse:left"}}, {"look_invert_y": 1}])
+                                 {"look_deadzone": 0.2, "look_range": 0.1},
+                                 {"walk_deadzone": 1.5}, {"game_left_poses": {"open": "pad:a"}},
+                                 {"pad_right_fingers": {"thumb": "a"}}, {"look_invert_y": 1},
+                                 {"stick_deadzone": 0.5}, {"wink_ratio": 0.9}])
 def test_config_rejects_bad_game_values(bad):
     with pytest.raises(ValueError):
         Config.from_dict(bad)
@@ -103,14 +117,16 @@ def test_config_game_maps_merge_with_defaults():
 
 
 # --- building blocks -----------------------------------------------------------------
-def test_pose_action_hold_edge_and_immediate_release_on_loss():
-    pa = PoseAction({"fist": "mouse:left"}, hold=0.25, stable_frames=2)
-    assert pa.update("fist", 0.0) == ("rest", False)          # debounce
-    assert pa.update("fist", 0.05) == ("rest", False)         # accepted now, timer starts
-    assert pa.update("fist", 0.29) == ("rest", False)          # 0.24 s held
+def test_pose_action_hold_edge_walk_at_once_and_release_on_loss():
+    pa = PoseAction({"fist": "mouse:left", "open": "walk"}, hold=0.3)
+    assert pa.update("fist", 0.0) == ("rest", False)
+    assert pa.update("fist", 0.29) == ("rest", False)
     assert pa.update("fist", 0.31) == ("mouse:left", True)
     assert pa.update("fist", 0.40) == ("mouse:left", False)
-    assert pa.update(None, 0.43) == ("rest", False)           # no debounce on hand loss
+    assert pa.update(None, 0.43) == ("rest", False)           # hand gone: at once
+    assert pa.update("open", 0.5) == ("walk", True)            # walking needs no hold
+    left = PoseAction({"thumb": "tap:e"}, hold=0.3, default="walk")
+    assert left.update("index+middle", 0.0) == ("walk", True)  # unmapped left pose walks
 
 
 def test_stick_vector_dead_zone_and_saturation():
@@ -121,69 +137,117 @@ def test_stick_vector_dead_zone_and_saturation():
     assert x == pytest.approx(2 ** -0.5) and y == pytest.approx(2 ** -0.5)
 
 
-@pytest.mark.parametrize("nose_dx, expect", [(0, 0.0), (-5, 0.0), (-60, 1.0), (60, -1.0)])
+def settle(fs, face, frames=30, t0=0.0):
+    t = t0
+    for _ in range(frames):
+        out = fs.update(face, t)
+        t += DT
+    return out, t
+
+
+@pytest.mark.parametrize("nose_dx, expect", [(0, 0.0), (-3, 0.0), (-60, 1.0), (60, -1.0)])
 def test_face_stick_directions_and_dead_zone(nose_dx, expect):
     fs = FaceStick(Config())
-    fs.update(synth.face(), synth.SIZE)                        # neutral
-    x, y = fs.update(synth.face(nose=(nose_dx, 0)), synth.SIZE)
-    assert x == pytest.approx(expect) and y == 0               # user turns right = nose to smaller x
+    _, t = settle(fs, synth.face())                            # calibrates straight ahead
+    (x, y), _ = settle(fs, synth.face(nose=(nose_dx, 0)), t0=t)
+    assert x == pytest.approx(expect, abs=1e-3) and y == 0     # user turns right = nose to smaller x
+
+
+def test_face_stick_ignores_moving_closer_or_sideways():
+    """The old version turned the view when the user leaned or sat back (bug report)."""
+    fs = FaceStick(Config())
+    _, t = settle(fs, synth.face())
+    moved = [(x * 0.5 + 100, y * 0.5 + 60) for x, y in synth.face()]   # further away + shifted
+    (x, y), _ = settle(fs, moved, t0=t)
+    assert (x, y) == (0.0, 0.0)
+
+
+def test_face_stick_dead_zone_has_hysteresis():
+    cfg = Config()
+    fs = FaceStick(cfg)
+    _, t = settle(fs, synth.face())
+    just_out = -(cfg.look_deadzone * 1.1) * FW
+    (x, _), t = settle(fs, synth.face(nose=(just_out, 0)), t0=t)
+    assert x > 0
+    (x, _), t = settle(fs, synth.face(nose=(just_out * 0.8, 0)), t0=t)   # back inside, above 70 %
+    assert x > 0
+    (x, _), t = settle(fs, synth.face(nose=(just_out * 0.4, 0)), t0=t)
+    assert x == 0
 
 
 def test_face_stick_curve_invert_and_recalibrate():
     cfg = Config(look_invert_y=True)
     fs = FaceStick(cfg)
-    fs.update(synth.face(), synth.SIZE)
-    half = cfg.look_deadzone + (cfg.look_range - cfg.look_deadzone) / 2
-    _, y = fs.update(synth.face(nose=(0, half * H)), synth.SIZE)
-    assert y == pytest.approx(-(0.5 ** cfg.look_curve))        # down is up when inverted
+    _, t = settle(fs, synth.face())
+    (_, y), t = settle(fs, synth.face(nose=(0, 60)), t0=t)
+    assert y == pytest.approx(-1.0, abs=1e-3)                   # down is up when inverted
     fs.recalibrate()
-    assert fs.update(synth.face(nose=(0, half * H)), synth.SIZE) == (0.0, 0.0)
+    assert fs.calibrating
+    assert fs.update(synth.face(nose=(0, 60)), t) == (0.0, 0.0)
 
 
 # --- game mode: walking -------------------------------------------------------------
-@pytest.mark.parametrize("dx, dy, keys", [(0, -40, ["w"]), (0, 40, ["s"]), (-40, 0, ["a"]),
-                                          (40, 0, ["d"]), (40, -40, ["w", "d"]), (10, -10, [])])
+@pytest.mark.parametrize("dx, dy, keys", [(0, -0.5, ["w"]), (0, 0.5, ["s"]), (-0.5, 0, ["a"]),
+                                          (0.5, 0, ["d"]), (0.5, -0.5, ["w", "d"]),
+                                          (0.1, -0.1, [])])
 def test_walk_directions(dx, dy, keys):
     d = start_walking(game())
-    assert d.inputs() == []                                    # anchored where the pose started
-    d.frame(left=walk_hand(dx, dy), n=3)
+    assert d.inputs() == []                                    # rest place learnt, standing
+    d.frame(left=walk_hand(dx, dy), face=FACE, n=3)
     assert sorted(d.c.keys) == sorted(keys)
+
+
+def test_walking_is_measured_from_the_face_not_the_image():
+    """Leaning (face and hand move together) does not walk."""
+    d = start_walking(game())
+    lean = 0.8 * FW
+    face = synth.face(nose=(lean, 0))
+    face = [(x + lean, y) if i != 1 else (x, y) for i, (x, y) in enumerate(face)]
+    d.frame(left=synth.pose("open", offset=(lean, 0)), face=face, n=3)
+    assert d.c.keys == []
+
+
+def test_rest_place_survives_pose_changes_and_short_loss():
+    d = start_walking(game())
+    d.frame(left=walk_hand(0, -0.5, "fist"), face=FACE, n=3)   # fist = sprint, same rest place
+    assert sorted(d.c.keys) == ["ctrl", "w"]
+    d.frame(face=FACE, n=5).frame(left=walk_hand(0, -0.5), face=FACE, n=3)
+    assert d.c.keys == ["w"]
 
 
 def test_walk_keys_have_hysteresis_and_release():
     d = start_walking(game())
-    d.frame(left=walk_hand(0, -0.06 * H), n=3)
+    d.frame(left=walk_hand(0, -0.40), face=FACE, n=3)
     assert d.c.keys == ["w"]
-    d.frame(left=walk_hand(0, -0.04 * H), n=3)                 # below 0.05 but above 0.035: keep
+    d.frame(left=walk_hand(0, -0.30), face=FACE, n=3)          # below 0.35 but above 0.245: keep
     assert d.c.keys == ["w"]
-    d.frame(left=walk_hand(0, -0.02 * H), n=3)
+    d.frame(left=walk_hand(0, -0.15), face=FACE, n=3)
     assert d.c.keys == [] and d.inputs() == [KeyDown("w"), KeyUp("w")]
 
 
-def test_sprint_and_sneak_add_their_key():
-    d = start_walking(game(), "index+middle")
-    d.frame(left=walk_hand(0, -40, "index+middle"), n=3)
-    assert sorted(d.c.keys) == ["ctrl", "w"]
-    d2 = start_walking(game(), "index")
-    assert d2.c.keys == ["shift"]
+def test_sneak_adds_its_key_and_recalibrate_relearns_rest():
+    d = start_walking(game(), "index")
+    assert d.c.keys == ["shift"]
+    d.c.recalibrate()
+    assert d.c.stick.rest is None and d.c.look.calibrating
 
 
 def test_azerty_walk_keys():
     d = start_walking(game(walk_keys="zqsd"))
-    d.frame(left=walk_hand(-40, -40), n=3)
+    d.frame(left=walk_hand(-0.5, -0.5), face=FACE, n=3)
     assert sorted(d.c.keys) == ["q", "z"]
 
 
-def test_stopping_the_walk_pose_releases_walk_keys():
+def test_menu_pose_stops_walking():
     d = start_walking(game())
-    d.frame(left=walk_hand(0, -40), n=3)
-    d.frame(left=synth.pose("fist"), n=3)
-    assert d.inputs()[-1] == KeyUp("w") and d.c.keys == []
+    d.frame(left=walk_hand(0, -0.5), face=FACE, n=3)
+    d.frame(left=synth.pose("thumb"), face=FACE, n=15)
+    assert KeyUp("w") in d.inputs() and Tap("e") in d.inputs() and d.c.keys == []
 
 
 # --- game mode: actions ----------------------------------------------------------------
 def test_right_fist_holds_attack_until_pose_changes():
-    d = game().frame(right=synth.pose("fist"), n=12)
+    d = game().frame(right=synth.pose("fist"), n=15)
     assert d.inputs() == [MouseDown("left")]
     d.frame(right=synth.pose("open"), n=3)
     assert d.inputs() == [MouseDown("left"), MouseUp("left")]
@@ -191,37 +255,43 @@ def test_right_fist_holds_attack_until_pose_changes():
 
 def test_jump_while_walking_both_hands_at_once():
     d = start_walking(game())
-    d.frame(left=walk_hand(0, -40), right=synth.pose("index+middle"), n=12)
+    d.frame(left=walk_hand(0, -0.5), right=synth.pose("index+middle"), face=FACE, n=15)
     assert set(d.c.keys) == {"w", "space"}
 
 
 def test_taps_and_scroll_fire_once_per_pose():
     d = game().frame(left=synth.pose("thumb"), right=synth.pose("index+pinky"), n=40)
     assert sorted(map(repr, d.inputs())) == sorted(map(repr, [Tap("e"), Scroll(-1)]))
-    d.frame(left=synth.pose("fist"), right=synth.pose("open"), n=3)
-    d.frame(left=synth.pose("pinky"), right=synth.pose("thumb+index"), n=12)
+    d.frame(left=synth.pose("open"), right=synth.pose("open"), n=4)
+    d.frame(left=synth.pose("pinky"), right=synth.pose("thumb+index"), n=15)
     assert Tap("f5") in d.inputs() and Scroll(1) in d.inputs()
 
 
 def test_hand_leaving_releases_its_inputs_at_once():
-    d = game().frame(right=synth.pose("fist"), left=walk_hand(), n=12)
-    d.frame(left=walk_hand(0, -40), right=synth.pose("fist"), n=3)
-    d.clear().frame(n=1)                                       # both hands gone, one frame
+    d = start_walking(game())
+    d.frame(right=synth.pose("fist"), left=walk_hand(0, -0.5), face=FACE, n=15)
+    d.clear().frame(face=FACE, n=1)                            # both hands gone, one frame
     assert sorted(map(repr, d.inputs())) == sorted(map(repr, [KeyUp("w"), MouseUp("left")]))
 
 
 def test_finish_releases_everything():
     d = start_walking(game())
-    d.frame(left=walk_hand(0, -40), right=synth.pose("fist"), n=12)
+    d.frame(left=walk_hand(0, -0.5), right=synth.pose("fist"), face=FACE, n=15)
     out = d.c.finish()
     assert set(map(repr, out)) == {repr(KeyUp("w")), repr(MouseUp("left"))}
     assert d.c.keys == [] and d.c.buttons == []
 
 
+def test_poses_with_3d_points_match_2d():
+    d = Driver(GameControl(Config()), world=True).frame(right=synth.pose("fist"), n=15)
+    assert d.inputs() == [MouseDown("left")]
+
+
 # --- game mode: looking ------------------------------------------------------------------
 def test_head_turn_turns_the_view_at_full_speed():
-    d = game().frame(face=synth.face(), n=2)
-    d.clear().frame(face=synth.face(nose=(-60, 0)), n=30)       # 1 s, head turned right
+    d = game().frame(face=synth.face(), n=25)                   # calibration
+    d.frame(face=synth.face(nose=(-60, 0)), n=15)                # let the smoothing settle
+    d.clear().frame(face=synth.face(nose=(-60, 0)), n=30)        # 1 s, head turned right
     moves = [c for c in d.out if isinstance(c, MoveBy)]
     assert sum(m.dx for m in moves) == pytest.approx(Config().look_speed, abs=2)
     assert all(m.dy == 0 for m in moves)
@@ -229,47 +299,77 @@ def test_head_turn_turns_the_view_at_full_speed():
 
 def test_slow_look_accumulates_sub_pixel_motion():
     cfg = Config(look_speed=10.0)                              # 1/3 px per frame at full turn
-    d = Driver(GameControl(cfg)).frame(face=synth.face(), n=2)
+    d = Driver(GameControl(cfg)).frame(face=synth.face(), n=25)
+    d.frame(face=synth.face(nose=(0, 60)), n=15)
     d.clear().frame(face=synth.face(nose=(0, 60)), n=30)
     assert sum(c.dy for c in d.out if isinstance(c, MoveBy)) in (9, 10)
 
 
-def test_straight_ahead_and_no_face_do_not_move():
-    d = game().frame(face=synth.face(), n=10).frame(face=synth.face(nose=(4, 3)), n=10).frame(n=10)
+def test_straight_ahead_small_wobble_and_no_face_do_not_move():
+    d = game().frame(face=synth.face(), n=25).frame(face=synth.face(nose=(3, 2)), n=10).frame(n=10)
     assert not any(isinstance(c, MoveBy) for c in d.out)
 
 
-# --- gamepad mode -----------------------------------------------------------------------
+# --- gamepad mode: imaginary controller ----------------------------------------------------
 def pad(**cfg):
-    return Driver(GamepadControl(Config(**cfg)))
+    return Driver(GamepadControl(Config(**cfg)), world=True)
 
 
 def last_state(d):
     return [c for c in d.out if isinstance(c, PadUpdate)][-1].state
 
 
-def test_gamepad_left_stick_from_hand_and_buttons_from_poses():
-    d = pad().frame(left=walk_hand(), n=12)
-    d.frame(left=walk_hand(0, -0.12 * H), right=synth.pose("index+middle"), n=12)
+def grip(thumb=(0.0, 0.0), index="bent", middle=False, ring=False, pinky=False):
+    """A hand holding the imaginary pad: fingers curled, thumb moved by `thumb`
+    (hand sizes, as the user sees it: + x = right, + y = down)."""
+    pts = synth.hand(index=index == "straight", middle=middle, ring=ring, pinky=pinky)
+    size = max(math.dist(pts[0], pts[9]), math.dist(pts[5], pts[17]))
+    x, y = pts[4]
+    pts[4] = (x - thumb[0] * size, y + thumb[1] * size)         # unmirrored image
+    return pts
+
+
+def test_gamepad_thumbs_are_the_sticks():
+    d = pad().frame(left=grip(), right=grip(), n=10)            # rest learnt
+    assert last_state(d) == NEUTRAL
+    d.frame(left=grip(thumb=(0, -0.6)), right=grip(thumb=(0.6, 0)), n=1)
     s = last_state(d)
-    assert s.lx == pytest.approx(0, abs=1e-6) and s.ly == pytest.approx(-1)
-    assert s.buttons == {"a"}
+    assert (s.lx, s.ly) == (pytest.approx(0, abs=1e-6), pytest.approx(-1))
+    assert (s.rx, s.ry) == (pytest.approx(1), pytest.approx(0, abs=1e-6))
 
 
-def test_gamepad_sprint_clicks_left_stick_and_triggers():
-    d = pad().frame(left=walk_hand(name="index+middle"), right=synth.pose("fist"), n=12)
-    assert last_state(d).buttons == {"ls", "rt"}
+def test_gamepad_small_thumb_wobble_is_ignored():
+    d = pad().frame(left=grip(), n=10).frame(left=grip(thumb=(0.05, 0.05)), n=1)
+    assert (last_state(d).lx, last_state(d).ly) == (0.0, 0.0)
 
 
-def test_gamepad_right_stick_from_face():
-    d = pad().frame(face=synth.face(), n=2).frame(face=synth.face(nose=(60, 0)), n=1)
-    assert last_state(d).rx == pytest.approx(-1)
+def test_gamepad_index_bend_is_trigger_and_straightening_is_bumper():
+    d = pad().frame(left=grip(index="straight"), right=grip(), n=10)
+    d.frame(left=grip(index="bent"), right=grip(index="straight"), n=5)
+    s = last_state(d)
+    assert s.lt == pytest.approx(1.0) and "rb" in s.buttons and s.rt == 0.0
 
 
-def test_gamepad_every_frame_sends_state_and_finish_is_neutral():
-    d = pad().frame(n=5)
+def test_gamepad_lifted_fingers_are_buttons():
+    d = pad().frame(left=grip(), right=grip(), n=10)
+    d.frame(left=grip(pinky=True), right=grip(middle=True), n=5)
+    assert last_state(d).buttons == {"y", "a"}
+    d.frame(left=grip(), right=grip(middle=True, ring=True, pinky=True, index="straight"), n=5)
+    assert last_state(d).buttons == {"start"}                  # open hand: only Start
+
+
+def test_gamepad_face_does_nothing_and_finish_is_neutral():
+    d = pad().frame(face=synth.face(nose=(60, 0)), n=5)
     assert len([c for c in d.out if isinstance(c, PadUpdate)]) == 5
+    assert last_state(d) == NEUTRAL
     assert d.c.finish() == [PadUpdate(NEUTRAL)]
+
+
+def test_gamepad_recalibrate_relearns_rest():
+    d = pad().frame(left=grip(), n=10)
+    d.c.recalibrate()
+    d.frame(left=grip(thumb=(0, -0.6)), n=10)                  # new rest = pushed thumb
+    assert last_state(d).ly == 0.0
 
 
 # --- executor and backends -----------------------------------------------------------------
@@ -375,11 +475,11 @@ def test_pipeline_game_pause_releases_and_recentre():
     obs = AirObservation(face=synth.face(), hands={"right": synth.pose("fist")})
     pipe = Pipeline("game", FakeDetector(obs), Executor(b, (100, 100), cfg), cfg)
     frame = np.zeros((480, 640, 3), np.uint8)
-    for i in range(12):
+    for i in range(15):
         res = pipe.process(frame, i * DT)
     assert ("mouse_down", "left") in b.calls and res.status[0].startswith("mode: game")
     pipe.recalibrate()
-    assert pipe.control.look.neutral is None
+    assert pipe.control.look.calibrating
     pipe.set_paused(True)
     assert b.calls[-1] == ("mouse_up", "left")
 
@@ -392,7 +492,7 @@ def test_pipeline_gamepad_pause_centres_pad():
     pipe = Pipeline("gamepad", FakeDetector(obs), Executor(RecordingBackend(), (100, 100), cfg,
                                                            gamepad=g), cfg)
     frame = np.zeros((480, 640, 3), np.uint8)
-    for i in range(12):
+    for i in range(15):
         pipe.process(frame, i * DT)
     assert g.states[-1].buttons == {"a"}
     pipe.set_paused(True)

@@ -5,8 +5,9 @@ order thumb, index, middle, ring, pinky joined with '+', or "fist" / "open".
 
 Game mode actions:
     rest              nothing (stand still / do nothing)
-    walk              this hand is a joystick: move it up/down/left/right from where
-                      the pose started -> W/S/A/D held
+    walk              this hand is a joystick: move it up/down/left/right from its
+                      rest place (learnt when it first appears) -> W/S/A/D held.
+                      Left-hand poses not in the map also walk.
     sprint            walk, with the sprint key (ctrl) held as well
     sneak             walk, with the sneak key (shift) held as well
     key:<k>[+<k>...]  hold keys while the pose is held (jump = key:space)
@@ -14,10 +15,11 @@ Game mode actions:
     mouse:<button>    hold a mouse button: left, right or middle
     scroll:up|down    one scroll step when the pose starts (hotbar slot)
 
-Gamepad mode actions:
-    rest, stick (this hand is the left stick), sprint (stick + left-stick click),
-    pad:<button>[+<button>...] hold buttons; buttons are a b x y lb rb lt rt ls rs
-    back start guide up down left right (lt/rt are the analogue triggers, fully pressed).
+Gamepad mode ("imaginary controller", game_control.GamepadControl): thumbs are the
+sticks, bending the index finger presses the trigger; lifting a finger off the grip
+presses a button: pad_left_fingers / pad_right_fingers map index (straightened),
+middle, ring, pinky and open (whole hand open) to buttons a b x y lb rb lt rt ls rs
+back start guide up down left right.
 
 Minecraft Java key bindings (EaglercraftX, mcraft.fun) are assumed: WASD, space jump,
 shift sneak, ctrl sprint, E inventory, Q drop, F5 camera, left/right mouse.
@@ -35,8 +37,7 @@ PAD_BUTTONS = ("a", "b", "x", "y", "lb", "rb", "lt", "rt", "ls", "rs", "back", "
 # --- game mode (keyboard + mouse) -------------------------------------------------
 GAME_LEFT_DEFAULT: dict[str, str] = {        # movement + menus ("left hand on WASD")
     "open": "walk",
-    "index+middle": "sprint",
-    "fist": "rest",
+    "fist": "sprint",
     "thumb": "tap:e",                        # inventory
     "pinky": "tap:f5",                       # camera view
     "thumb+pinky": "tap:esc",                # pause menu
@@ -55,35 +56,12 @@ GAME_RIGHT_DEFAULT: dict[str, str] = {       # actions ("right hand on the mouse
     "thumb+pinky": "mouse:middle",           # pick block
 }
 
-# --- gamepad mode ------------------------------------------------------------------
-PAD_LEFT_DEFAULT: dict[str, str] = {
-    "open": "stick",
-    "index+middle": "sprint",
-    "fist": "rest",
-    "thumb": "pad:y",
-    "pinky": "pad:back",
-    "thumb+pinky": "pad:start",
-    "index": "pad:lb",
-    "index+pinky": "pad:up",
-}
-PAD_RIGHT_DEFAULT: dict[str, str] = {
-    "open": "rest",
-    "fist": "pad:rt",
-    "index": "pad:lt",
-    "index+middle": "pad:a",
-    "thumb": "pad:rs",
-    "pinky": "pad:b",
-    "index+pinky": "pad:rb",
-    "thumb+index": "pad:x",
-    "thumb+pinky": "pad:down",
-}
+# --- gamepad mode: finger lifted off the imaginary grip -> button -------------------
+PAD_FINGERS = ("index", "middle", "ring", "pinky", "open")
+PAD_LEFT_DEFAULT: dict[str, str] = {"index": "lb", "middle": "x", "pinky": "y", "open": "back"}
+PAD_RIGHT_DEFAULT: dict[str, str] = {"index": "rb", "middle": "a", "pinky": "b", "open": "start"}
 
 GAME_SIMPLE = ("rest", "walk", "sprint", "sneak")
-PAD_SIMPLE = ("rest", "stick", "sprint")
-
-
-def pad_buttons(action: str) -> list[str]:
-    return action[4:].split("+")
 
 
 def validate_game_action(action: str) -> None:
@@ -100,13 +78,15 @@ def validate_game_action(action: str) -> None:
                          "key:<k>, tap:<k>, mouse:left|right|middle or scroll:up|down")
 
 
-def validate_pad_action(action: str) -> None:
-    if action in PAD_SIMPLE:
-        return
-    if action.startswith("pad:") and action[4:] and all(b in PAD_BUTTONS for b in pad_buttons(action)):
-        return
-    raise ValueError(f"unknown gamepad action {action!r}: use {', '.join(PAD_SIMPLE)} or "
-                     f"pad:<button> with buttons {' '.join(PAD_BUTTONS)}")
+def parse_fingers(raw: dict) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        raise ValueError("a finger map must be a JSON object of finger -> button")
+    for finger, button in raw.items():
+        if finger not in PAD_FINGERS:
+            raise ValueError(f"unknown finger {finger!r}: use {', '.join(PAD_FINGERS)}")
+        if button not in PAD_BUTTONS:
+            raise ValueError(f"unknown button {button!r}: use {' '.join(PAD_BUTTONS)}")
+    return dict(raw)
 
 
 def parse_map(raw: dict, validate) -> dict[str, str]:

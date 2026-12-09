@@ -1,0 +1,4 @@
+portrait x0.7 (face 134 px wide in 1280x720) | mediapipe zoom off: face 15/15 hands 0.0 | mediapipe zoom on : face 15/15 hands 0.0 | opencv zoom off: face 15/15 hands 1.0 | opencv zoom on : face 15/15 hands 1.0
+portrait x0.5 (face 96 px wide in 1280x720) | mediapipe zoom off: face 0/15 hands 1.0 | mediapipe zoom on : face 15/15 hands 1.0 | opencv zoom off: face 0/15 hands 0.0 | opencv zoom on : face 15/15 hands 0.0
+portrait x0.35 (face 67 px wide in 1280x720) | mediapipe zoom off: face 0/15 hands 0.0 | mediapipe zoom on : face 15/15 hands 1.0 | opencv zoom off: face 0/15 hands 0.0 | opencv zoom on : face 15/15 hands 1.0
+portrait x0.25 (face 48 px wide in 1280x720) | mediapipe zoom off: face 0/15 hands 0.0 | mediapipe zoom on : face 15/15 hands 1.0 | opencv zoom off: face 0/15 hands 0.0 | opencv zoom on : face 15/15 hands 1.0

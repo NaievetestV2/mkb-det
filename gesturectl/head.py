@@ -1,0 +1,178 @@
+"""Head direction from face landmarks, for air mode's mouse and game mode's camera.
+
+Earlier versions used the nose position in the camera image. That also changes
+when the user leans, sits back or moves sideways, and its size depends on the
+distance to the camera (30 cm vs 2 m is a 7x difference), so the cursor ran to
+the screen edges and game look drifted to the floor.
+
+Here the nose is measured against the user's own face instead: how far it sits
+left/right of the middle of the face outline, and up/down from the middle of the
+forehead-chin line, both divided by the face width, in the face's own axes (head
+tilt does not count). That depends on head rotation only, not on position,
+distance, or a camera below or above the screen (the neutral pose is calibrated).
+"""
+from __future__ import annotations
+
+import math
+from collections import deque
+from statistics import median
+from typing import Sequence
+
+from .commands import Click, Command, Move, ToggleKeyboard
+from .config import Config
+from .filters import OneEuro
+from .geometry import FACE_POINTS, L_EYE, NOSE_TIP, R_EYE, Point, ear, mar
+from .timing import Hold
+
+CHEEK_IMG_LEFT, CHEEK_IMG_RIGHT, FOREHEAD, CHIN = 234, 454, 10, 152
+CALIBRATION_FRAMES = 20
+
+
+def head_angles(face: Sequence[Point]) -> tuple[float, float]:
+    """(yaw, pitch) as nose offsets in face widths.
+
+    yaw > 0 = the user turned to their right; pitch > 0 = looking down.
+    The camera image is not mirrored: the user's right is the image's left.
+    """
+    lx, ly = face[CHEEK_IMG_LEFT]
+    rx, ry = face[CHEEK_IMG_RIGHT]
+    fw = math.hypot(rx - lx, ry - ly)
+    if fw <= 0:
+        return 0.0, 0.0
+    ux, uy = (rx - lx) / fw, (ry - ly) / fw          # face's x axis (image left -> right)
+    vx, vy = -uy, ux                                 # face's down axis
+    nx, ny = face[NOSE_TIP]
+    mx, my = (lx + rx) / 2, (ly + ry) / 2
+    cx = (face[FOREHEAD][0] + face[CHIN][0]) / 2
+    cy = (face[FOREHEAD][1] + face[CHIN][1]) / 2
+    yaw = -((nx - mx) * ux + (ny - my) * uy) / fw
+    pitch = ((nx - cx) * vx + (ny - cy) * vy) / fw
+    return yaw, pitch
+
+
+class HeadTracker:
+    """Smoothed head angles relative to a calibrated neutral (straight at the screen).
+
+    The neutral is the median of the first CALIBRATION_FRAMES frames with a face,
+    so one bad frame cannot spoil it; recalibrate() starts again.
+    """
+
+    def __init__(self, min_cutoff: float = 1.5, beta: float = 0.5):
+        self.fy, self.fp = OneEuro(min_cutoff, beta), OneEuro(min_cutoff, beta)
+        self.samples: list[tuple[float, float]] = []
+        self.neutral: tuple[float, float] | None = None
+        self.value = (0.0, 0.0)
+
+    @property
+    def calibrating(self) -> bool:
+        return self.neutral is None
+
+    def recalibrate(self) -> None:
+        self.samples, self.neutral = [], None
+        self.fy.reset()
+        self.fp.reset()
+
+    def update(self, face: Sequence[Point] | None, t: float) -> tuple[float, float] | None:
+        """Offset from neutral, or None while there is no face or calibration runs."""
+        if not face:
+            self.fy.reset()
+            self.fp.reset()
+            return None
+        yaw, pitch = head_angles(face)
+        yaw, pitch = self.fy(yaw, t), self.fp(pitch, t)
+        if self.neutral is None:
+            self.samples.append((yaw, pitch))
+            if len(self.samples) < CALIBRATION_FRAMES:
+                return None
+            self.neutral = (median(s[0] for s in self.samples), median(s[1] for s in self.samples))
+        self.value = (yaw - self.neutral[0], pitch - self.neutral[1])
+        return self.value
+
+
+class EyeBaseline:
+    """An eye's normal open EAR, learnt while the program runs (people differ a lot,
+    and EAR is smaller when the camera sees the face from below)."""
+
+    def __init__(self, frames: int = 90):
+        self.recent: deque[float] = deque(maxlen=frames)
+
+    def update(self, value: float) -> float:
+        if math.isfinite(value):
+            self.recent.append(value)
+        if len(self.recent) < 10:
+            return 0.0
+        ordered = sorted(self.recent)
+        return ordered[int(len(ordered) * 0.8)]      # mostly-open level, ignores blinks
+
+
+class HeadMouse:
+    """Air mode's mouse: head direction -> cursor position; winks -> clicks.
+
+    * cursor: absolute, the centre of the screen = the calibrated straight-ahead
+      pose; turning `head_range_x` (face widths) reaches the left/right edge,
+      `head_range_y` the top/bottom;
+    * wink (one eye under `wink_ratio` of its own open level while the other stays
+      open) for `hold_blink` seconds = click; the cursor stays still while an eye
+      closes, so the click lands where you aimed;
+    * mouth open for `hold_toggle` seconds = virtual keyboard.
+    """
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.head = HeadTracker()
+        self.base_l, self.base_r = EyeBaseline(), EyeBaseline()
+        self.left, self.right = Hold(cfg.wink_hold), Hold(cfg.wink_hold)
+        self.mouth = Hold(cfg.hold_toggle)
+        self.gesture = "NO_FACE"
+        self.metrics: dict[str, float] = {}
+
+    def recalibrate(self) -> None:
+        self.head.recalibrate()
+
+    def _reset_holds(self) -> None:
+        for h in (self.left, self.right, self.mouth):
+            h.reset()
+
+    def update(self, p: Sequence[Point] | None, size: tuple[int, int], t: float) -> list[Command]:
+        if not p:
+            self.head.update(None, t)
+            self._reset_holds()
+            self.gesture, self.metrics = "NO_FACE", {}
+            return []
+        if len(p) < FACE_POINTS:
+            raise ValueError(f"expected >= {FACE_POINTS} face landmarks, got {len(p)}")
+        c = self.cfg
+        el, er = ear(p, L_EYE), ear(p, R_EYE)
+        bl, br = self.base_l.update(el), self.base_r.update(er)
+        rel_l = el / bl if bl > 0 else 1.0
+        rel_r = er / br if br > 0 else 1.0
+        wink_l = rel_l < c.wink_ratio and rel_r > c.wink_open
+        wink_r = rel_r < c.wink_ratio and rel_l > c.wink_open
+        eye_closing = min(rel_l, rel_r) < (c.wink_ratio + c.wink_open) / 2
+        self.metrics = {"eye_l": rel_l, "eye_r": rel_r, "mar": mar(p)}
+
+        out: list[Command] = []
+        off = self.head.update(p, t)
+        if off is not None and not eye_closing:
+            x = 0.5 + off[0] / c.head_range_x * 0.5
+            y = 0.5 + off[1] / c.head_range_y * 0.5
+            out.append(Move(min(1.0, max(0.0, x)), min(1.0, max(0.0, y))))
+        if self.left.update(wink_l, t):
+            out.append(Click("left"))
+        if self.right.update(wink_r, t):
+            out.append(Click("right"))
+        if self.mouth.update(self.metrics["mar"] > c.mar, t):
+            out.append(ToggleKeyboard())
+        if self.head.calibrating:
+            self.gesture = "CALIBRATING - look at the middle of the screen"
+        elif wink_l:
+            self.gesture = "LEFT WINK"
+        elif wink_r:
+            self.gesture = "RIGHT WINK"
+        else:
+            self.gesture = f"TRACKING yaw {self.head.value[0]:+.2f} pitch {self.head.value[1]:+.2f}"
+        return out
+
+    def finish(self) -> list[Command]:
+        self._reset_holds()
+        return []

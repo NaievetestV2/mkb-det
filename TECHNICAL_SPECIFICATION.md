@@ -60,6 +60,10 @@ app.App  ─ ลูป Tk: read → Pipeline → overlay → แสดงใน 
 | `app.py` | ประกอบทุกส่วน, ลูปหลัก, ปุ่ม Esc/P/C | ทั้งหมด |
 | `cv_landmarks.py` | สำรองสำหรับ CPU ไม่มี AVX: อ่านโมเดล .tflite จากไฟล์ .task ด้วย `cv2.dnn.readNetFromTFLite`, ทำกราฟของ MediaPipe เอง (SSD anchors + weighted NMS, ROI หมุนตามมือ/หน้า, ติดตามจากจุดของเฟรมก่อน) | cv2, numpy |
 | `detector.choose_backend` / `make_detector` | `auto` = mediapipe ถ้า CPU มี AVX หรือไม่รู้, OpenCV ถ้าไม่มี (`platform_support.cpu_has_avx`); `--backend`, env `GESTURECTL_BACKEND` | – |
+| `head.py` | `head_angles` (จมูกเทียบโครงหน้า หน่วยความกว้างหน้า), `HeadTracker` (ตั้งหน้าตรงจากค่ากลาง 20 เฟรม + One Euro), `HeadMouse` (เมาส์โหมด air, ขยิบตาเทียบค่าตาเปิดของผู้ใช้) | – |
+| `hand_pose.PoseTracker` | ท่ามือจากมุมข้อนิ้ว 3D (world landmarks) + hysteresis + โหวต 3/5 เฟรม, ท่า `pinch` | – |
+| `detector.HandSides` / `SearchRegion` / `FaceRegion` | มือซ้าย/ขวาจากตำแหน่ง; หามือรอบตัว; ซูมหาหน้าเมื่อหาไม่เจอ (นั่งไกล) | – |
+| `recording.py` | บันทึก/อ่านจุดสังเกตเป็น JSON lines (`--record`, `tools/replay.py`) | – |
 | `platform_support.py` | ส่วนต่างของ Windows/macOS/Linux: no-activate, DPI, backend กล้อง, ฟอนต์ไทย, คำเตือน | ctypes / Tk |
 | `x11_typer.py` | พิมพ์ Unicode (ไทย) บน X11 ผ่าน XTest | python-xlib (มากับ pynput) |
 | `pipeline.py` | เฟรม → จุดสังเกต → คำสั่ง, pause, shutdown (ไม่มี GUI) | controls, output |
