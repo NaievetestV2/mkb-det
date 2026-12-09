@@ -70,6 +70,19 @@ class MoveBy:
 
 
 @dataclass(frozen=True)
+class LookVelocity:
+    """Continuous relative mouse motion in pixels per second (game mode "look").
+
+    Games read mouse motion every rendered frame (60+ per second); the camera gives
+    15-30 frames per second. Sending one jump per camera frame makes the view move
+    in steps, so the Executor turns this speed into small moves at a high, steady
+    rate (output.MotionPump) until the next camera frame changes it.
+    """
+    vx: float
+    vy: float
+
+
+@dataclass(frozen=True)
 class MouseDown:
     button: Literal["left", "right", "middle"]
 
@@ -86,4 +99,4 @@ class PadUpdate:
 
 
 Command = Union[Move, Click, Press, Release, Scroll, ToggleKeyboard, KeyDown, KeyUp, Tap,
-                TypeText, MoveBy, MouseDown, MouseUp, PadUpdate]
+                TypeText, MoveBy, LookVelocity, MouseDown, MouseUp, PadUpdate]

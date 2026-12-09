@@ -6,9 +6,12 @@ program run with --dry-run, without touching the real cursor.
 from __future__ import annotations
 
 import sys
+import threading
+import time
 from typing import Callable, Protocol
 
-from .commands import (Click, Command, KeyDown, KeyUp, MouseDown, MouseUp, Move, MoveBy,
+from .commands import (Click, Command, KeyDown, KeyUp, LookVelocity, MouseDown, MouseUp, Move,
+                       MoveBy,
                        PadUpdate, Press, Release, Scroll, Tap, ToggleKeyboard, TypeText)
 from .config import Config
 from .filters import OneEuro
@@ -53,6 +56,13 @@ class PynputBackend:
 
     def move(self, x: int, y: int) -> None:
         self._mouse.position = (x, y)
+
+    def relative_mover(self) -> Callable[[int, int], None]:
+        """move_rel for another thread: its own pynput controller (on X11 its own
+        display connection, which must not be shared between threads)."""
+        from pynput import mouse
+        m = mouse.Controller()
+        return m.move
 
     def click(self, button: str) -> None:
         self._mouse.click(self._buttons[button])
@@ -125,6 +135,73 @@ class RecordingBackend:
     def mouse_up(self, button): self._log("mouse_up", button)
 
 
+class MotionPump:
+    """Turns a look speed (pixels per second) into small relative mouse moves at a
+    steady `rate` per second, between camera frames.
+
+    tick(now) does the arithmetic (sub-pixel remainders are kept, so slow turns
+    still move); start() runs it on a background thread. If no new speed arrives
+    for `stale` seconds (camera or program stalled) the motion stops by itself.
+    """
+
+    def __init__(self, move_rel: Callable[[int, int], None], rate: float = 120.0,
+                 stale: float = 0.3, clock: Callable[[], float] = time.monotonic):
+        self.move_rel, self.rate, self.stale, self.clock = move_rel, rate, stale, clock
+        self._lock = threading.Lock()
+        self.vx = self.vy = 0.0
+        self.set_at = 0.0
+        self.last: float | None = None
+        self.acc = [0.0, 0.0]
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+
+    def set(self, vx: float, vy: float) -> None:
+        with self._lock:
+            if vx == 0 and vy == 0:
+                self.acc = [0.0, 0.0]
+            self.vx, self.vy, self.set_at = vx, vy, self.clock()
+
+    def tick(self, now: float | None = None) -> tuple[int, int]:
+        now = self.clock() if now is None else now
+        with self._lock:
+            dt = 0.0 if self.last is None else min(max(now - self.last, 0.0), 0.05)
+            self.last = now
+            if now - self.set_at > self.stale:
+                self.vx = self.vy = 0.0
+                self.acc = [0.0, 0.0]
+            self.acc[0] += self.vx * dt
+            self.acc[1] += self.vy * dt
+            dx, dy = int(self.acc[0]), int(self.acc[1])     # toward zero, keep the rest
+            self.acc[0] -= dx
+            self.acc[1] -= dy
+        if dx or dy:
+            self.move_rel(dx, dy)
+        return dx, dy
+
+    def _run(self) -> None:
+        period = 1.0 / self.rate
+        while not self._stop.is_set():
+            try:
+                self.tick()
+            except Exception:                     # never let the thread die silently mid-game
+                pass
+            self._stop.wait(period)
+
+    def start(self) -> None:
+        if self._thread is None:
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._run, name="gesturectl-look",
+                                            daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self.set(0.0, 0.0)
+        if self._thread is not None:
+            self._stop.set()
+            self._thread.join(timeout=1)
+            self._thread = None
+
+
 class Executor:
     """Maps Move(0..1) to screen pixels with clamping and One Euro smoothing; forwards the rest."""
 
@@ -141,6 +218,16 @@ class Executor:
         self.held_buttons: list[str] = []       # mouse buttons held by game mode
         self.gamepad = gamepad                  # gamepad mode output (VGamepadBackend / RecordingGamepad)
         self.pad_active = False
+        self.pump: MotionPump | None = None     # game mode look; created on first LookVelocity
+        self.pump_thread = True                 # False in tests: call self.pump.tick() by hand
+
+    def _pump(self) -> MotionPump:
+        if self.pump is None:
+            mover = getattr(self.backend, "relative_mover", None)
+            self.pump = MotionPump(mover() if mover and self.pump_thread else self.backend.move_rel)
+            if self.pump_thread:
+                self.pump.start()
+        return self.pump
 
     def to_pixels(self, x: float, y: float) -> tuple[float, float]:
         cx, cy = (min(max(v, 0.0), 1.0) for v in (x, y))
@@ -179,6 +266,8 @@ class Executor:
         elif isinstance(cmd, MoveBy):
             if cmd.dx or cmd.dy:
                 self.backend.move_rel(cmd.dx, cmd.dy)
+        elif isinstance(cmd, LookVelocity):
+            self._pump().set(cmd.vx, cmd.vy)
         elif isinstance(cmd, MouseDown):
             if cmd.button not in self.held_buttons:
                 self.backend.mouse_down(cmd.button)
@@ -201,6 +290,8 @@ class Executor:
 
     def safe_stop(self) -> None:
         """Never leave a mouse button, key or gamepad input held (exit, pause, crash)."""
+        if self.pump is not None:
+            self.pump.set(0.0, 0.0)               # stop turning at once
         if self.button_down:
             self.backend.release()
             self.button_down = False

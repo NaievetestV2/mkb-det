@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from gesturectl.commands import MoveBy, PadUpdate  # noqa: E402
+from gesturectl.commands import LookVelocity, MoveBy, PadUpdate  # noqa: E402
 from gesturectl.config import Config  # noqa: E402
 from gesturectl.pipeline import make_controller  # noqa: E402
 from gesturectl.recording import read  # noqa: E402
@@ -38,7 +38,7 @@ def main() -> int:
         faces += obs.face is not None
         hands.update(obs.hands)
         for c in control.update(obs, size, t):
-            if isinstance(c, (MoveBy, PadUpdate)):
+            if isinstance(c, (MoveBy, LookVelocity, PadUpdate)):
                 kinds[type(c).__name__] += 1
                 continue
             kinds[type(c).__name__] += 1

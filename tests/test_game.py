@@ -2,6 +2,7 @@
 import math
 import subprocess
 import sys
+import time
 import types
 
 import pytest
@@ -9,7 +10,8 @@ import pytest
 import synth
 from conftest import ROOT
 from gesturectl import game_keymap as gk
-from gesturectl.commands import (KeyDown, KeyUp, MouseDown, MouseUp, MoveBy, PadUpdate, Scroll,
+from gesturectl.commands import (KeyDown, KeyUp, LookVelocity, MouseDown, MouseUp, MoveBy,
+                                 PadUpdate, Scroll,
                                  Tap)
 from gesturectl.config import Config
 from gesturectl.detector import AirObservation
@@ -17,7 +19,7 @@ from gesturectl.game_control import (FaceStick, GameControl, GamepadControl, Pos
                                      stick_vector)
 from gesturectl.gamepad import NEUTRAL, PadState, RecordingGamepad
 from gesturectl.hotkeys import GlobalHotkeys
-from gesturectl.output import Executor, RecordingBackend
+from gesturectl.output import Executor, MotionPump, RecordingBackend
 from gesturectl.pipeline import Pipeline
 
 DT = 1 / 30
@@ -45,7 +47,7 @@ class Driver:
         return self
 
     def inputs(self):
-        return [c for c in self.out if not isinstance(c, (MoveBy, PadUpdate))]
+        return [c for c in self.out if not isinstance(c, (MoveBy, LookVelocity, PadUpdate))]
 
     def clear(self):
         self.out = []
@@ -278,7 +280,8 @@ def test_finish_releases_everything():
     d = start_walking(game())
     d.frame(left=walk_hand(0, -0.5), right=synth.pose("fist"), face=FACE, n=15)
     out = d.c.finish()
-    assert set(map(repr, out)) == {repr(KeyUp("w")), repr(MouseUp("left"))}
+    assert set(map(repr, out)) == {repr(KeyUp("w")), repr(MouseUp("left")),
+                                   repr(LookVelocity(0.0, 0.0))}
     assert d.c.keys == [] and d.c.buttons == []
 
 
@@ -288,26 +291,111 @@ def test_poses_with_3d_points_match_2d():
 
 
 # --- game mode: looking ------------------------------------------------------------------
+def looks(d):
+    return [c for c in d.out if isinstance(c, LookVelocity)]
+
+
 def test_head_turn_turns_the_view_at_full_speed():
     d = game().frame(face=synth.face(), n=25)                   # calibration
     d.frame(face=synth.face(nose=(-60, 0)), n=15)                # let the smoothing settle
     d.clear().frame(face=synth.face(nose=(-60, 0)), n=30)        # 1 s, head turned right
-    moves = [c for c in d.out if isinstance(c, MoveBy)]
-    assert sum(m.dx for m in moves) == pytest.approx(Config().look_speed, abs=2)
-    assert all(m.dy == 0 for m in moves)
+    v = looks(d)
+    assert len(v) == 30                                         # a speed every frame
+    assert all(x.vx == pytest.approx(Config().look_speed) and x.vy == 0 for x in v)
+    assert not any(isinstance(c, MoveBy) for c in d.out)        # no per-frame jumps
 
 
-def test_slow_look_accumulates_sub_pixel_motion():
-    cfg = Config(look_speed=10.0)                              # 1/3 px per frame at full turn
+def test_slow_look_keeps_a_small_speed():
+    cfg = Config(look_speed=10.0)
     d = Driver(GameControl(cfg)).frame(face=synth.face(), n=25)
     d.frame(face=synth.face(nose=(0, 60)), n=15)
     d.clear().frame(face=synth.face(nose=(0, 60)), n=30)
-    assert sum(c.dy for c in d.out if isinstance(c, MoveBy)) in (9, 10)
+    assert looks(d)[-1] == LookVelocity(0.0, 10.0)
 
 
 def test_straight_ahead_small_wobble_and_no_face_do_not_move():
     d = game().frame(face=synth.face(), n=25).frame(face=synth.face(nose=(3, 2)), n=10).frame(n=10)
-    assert not any(isinstance(c, MoveBy) for c in d.out)
+    assert all(v == LookVelocity(0.0, 0.0) for v in looks(d))
+
+
+def test_finish_stops_the_view_turning():
+    d = game().frame(face=synth.face(), n=25).frame(face=synth.face(nose=(-60, 0)), n=20)
+    assert looks(d)[-1].vx > 0
+    assert LookVelocity(0.0, 0.0) in d.c.finish()
+
+
+# --- continuous look output (MotionPump) ---------------------------------------------------
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def run_pump(vx, vy, seconds, rate=120, keep_alive=True):
+    moves, clock = [], Clock()
+    pump = MotionPump(lambda dx, dy: moves.append((dx, dy)), rate=rate, clock=clock)
+    pump.set(vx, vy)
+    pump.tick()                                                 # t = 0: starts the clock
+    for i in range(int(seconds * rate)):
+        clock.t = (i + 1) / rate
+        if keep_alive and i % 4 == 0:                            # camera frames at 30 fps
+            pump.set(vx, vy)
+        pump.tick()
+    return moves, pump
+
+
+def test_pump_spreads_the_motion_into_small_steady_steps():
+    moves, _ = run_pump(900.0, 0.0, 1.0)
+    assert sum(dx for dx, _ in moves) == pytest.approx(900, abs=2)
+    assert len(moves) >= 115                                    # ~120 moves, not 30 jumps
+    assert max(abs(dx) for dx, _ in moves) <= 8                 # 7.5 px each at 120 Hz
+
+
+def test_pump_keeps_sub_pixel_motion_at_low_speed():
+    moves, _ = run_pump(0.0, -10.0, 1.0)
+    assert sum(dy for _, dy in moves) in (-9, -10)
+    assert all(dy == -1 for _, dy in moves)
+
+
+def test_pump_stops_by_itself_when_updates_stop():
+    moves, _ = run_pump(600.0, 0.0, 1.0, keep_alive=False)
+    assert sum(dx for dx, _ in moves) <= 600 * 0.3 + 6          # only until the 0.3 s timeout
+
+
+def test_executor_feeds_the_pump_and_safe_stop_stops_it():
+    b = RecordingBackend()
+    ex = Executor(b, (100, 100), Config())
+    ex.pump_thread = False
+    ex.execute(LookVelocity(500.0, 0.0), 0)
+    pump = ex.pump
+    pump.clock = Clock()
+    pump.set(500.0, 0.0)
+    pump.clock.t = 0.0
+    pump.tick()
+    pump.clock.t = 0.02
+    pump.tick()
+    assert b.calls[-1] == ("move_rel", 10, 0)
+    ex.safe_stop()
+    pump.clock.t = 0.04
+    assert pump.tick() == (0, 0)
+
+
+def test_pump_thread_moves_and_stops():
+    moves = []
+    pump = MotionPump(lambda dx, dy: moves.append((dx, dy)), rate=200)
+    pump.start()
+    try:
+        pump.set(1000.0, 0.0)
+        time.sleep(0.15)
+    finally:
+        pump.stop()
+    total = sum(dx for dx, _ in moves)
+    assert 50 <= total <= 300 and len(moves) >= 5
+    n = len(moves)
+    time.sleep(0.05)
+    assert len(moves) == n                                      # stopped
 
 
 # --- gamepad mode: imaginary controller ----------------------------------------------------

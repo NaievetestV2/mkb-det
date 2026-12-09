@@ -144,13 +144,15 @@ def test_control_ordinary_window_does_steal_focus(root, pynput_backend):
 
 # --- App main loop with fake camera / detector ---------------------------------
 class FakeCamera:
-    def __init__(self, n):
-        self.n, self.released = n, False
+    def __init__(self, n, fps=None):
+        self.n, self.released, self.fps = n, False, fps
 
     def read(self):
         if self.n <= 0:
             return None
         self.n -= 1
+        if self.fps:                              # real-time pace: poses must be held 0.3 s
+            time.sleep(1 / self.fps)
         return np.zeros((480, 640, 3), np.uint8)
 
     def release(self):
@@ -216,12 +218,12 @@ def test_air_app_runs_shows_info_and_releases_keys_on_exit():
     from gesturectl.app import App
     from gesturectl.recognizer import Recognizer
     cfg = Config(camera_retries=3)
-    rec, cam, det = RecordingBackend(), FakeCamera(20), FakeAirDetector()
+    rec, cam, det = RecordingBackend(), FakeCamera(30, fps=30), FakeAirDetector()
     control = AirControl(cfg, Recognizer(), teach="a")
     app = App("air", cfg, rec, cam, det, log=lambda *_: None, control=control)
     assert app.info is not None
     assert app.run() == 0
-    assert app.frames == 20 and cam.released and det.closed
+    assert app.frames == 30 and cam.released and det.closed
     assert ("key_down", "shift") in rec.calls
     assert rec.calls[-1] == ("key_up", "shift")                 # released at shutdown
     assert any(c[0] == "move" for c in rec.calls)               # face moved the mouse

@@ -6,7 +6,10 @@ binding is configurable (config.py, game_keymap.py).
 game mode (keyboard + mouse):
 * Face  - look around. Turning the head is a joystick for the camera: the
   further from straight ahead, the faster the view turns (relative mouse motion,
-  which is what pointer-locked browser games read). Head direction is measured
+  which is what pointer-locked browser games read). The turning speed is sent
+  every camera frame and turned into small steady moves at 120 per second
+  between frames (output.MotionPump): games need continuous motion, one jump
+  per camera frame looked like stutter. Head direction is measured
   against the face itself (head.py), so leaning or sitting back does not turn
   the view; straight ahead is calibrated during the first frames (F9 again).
 * Left hand  - walking. Where the left hand is, measured from the face in face
@@ -31,8 +34,8 @@ import math
 from statistics import median
 from typing import Sequence
 
-from .commands import (Command, KeyDown, KeyUp, MouseDown, MouseUp, MoveBy, PadUpdate, Scroll,
-                       Tap)
+from .commands import (Command, KeyDown, KeyUp, LookVelocity, MouseDown, MouseUp, PadUpdate,
+                       Scroll, Tap)
 from .config import Config
 from .detector import AirObservation, face_width
 from .game_keymap import action_keys
@@ -183,10 +186,9 @@ class GameControl:
         self.left_pose, self.right_pose = PoseTracker(cfg.thumb_out), PoseTracker(cfg.thumb_out)
         self.stick = BodyStick()
         self.look = FaceStick(cfg)
-        self.last_t: float | None = None
         self.keys: list[str] = []         # keys this controller holds down
         self.buttons: list[str] = []      # mouse buttons this controller holds down
-        self._acc = [0.0, 0.0]            # sub-pixel remainder of the look motion
+        self.velocity = (0.0, 0.0)        # look speed sent last (pixels per second)
         self.walk_held: set[str] = set()
 
     def recalibrate(self) -> None:
@@ -196,11 +198,6 @@ class GameControl:
     @property
     def gesture(self) -> str:
         return f"left {self.left.pose or '-'} | right {self.right.pose or '-'}"
-
-    def _dt(self, t: float) -> float:
-        dt = 0.0 if self.last_t is None else min(max(t - self.last_t, 0.0), 0.1)
-        self.last_t = t
-        return dt
 
     def _walk_keys(self, offset: tuple[float, float]) -> list[str]:
         """W/A/S/D per axis, with hysteresis so a hand near the edge does not flicker."""
@@ -217,19 +214,9 @@ class GameControl:
 
     def update(self, obs: AirObservation | None, size: tuple[int, int], t: float) -> list[Command]:
         obs = obs or AirObservation()
-        dt = self._dt(t)
-        out: list[Command] = []
-
         lx, ly = self.look.update(obs.face, t)
-        for i, v in enumerate((lx, ly)):
-            self._acc[i] += v * self.cfg.look_speed * dt
-        dx, dy = int(self._acc[0]), int(self._acc[1])     # truncate toward zero, keep the rest
-        self._acc[0] -= dx
-        self._acc[1] -= dy
-        if dx or dy:
-            out.append(MoveBy(dx, dy))
-        if obs.face is None:
-            self._acc = [0.0, 0.0]
+        self.velocity = (lx * self.cfg.look_speed, ly * self.cfg.look_speed)
+        out: list[Command] = [LookVelocity(*self.velocity)]   # every frame: keeps the pump alive
 
         lp, rp = obs.hands.get("left"), obs.hands.get("right")
         la, ledge = self.left.update(self.left_pose.update(lp, obs.world.get("left")), t)
@@ -264,15 +251,15 @@ class GameControl:
         return out
 
     def finish(self) -> list[Command]:
-        out: list[Command] = [KeyUp(k) for k in reversed(self.keys)]
+        out: list[Command] = [LookVelocity(0.0, 0.0)]
+        out += [KeyUp(k) for k in reversed(self.keys)]
         out += [MouseUp(b) for b in reversed(self.buttons)]
         self.keys, self.buttons, self.walk_held = [], [], set()
+        self.velocity = (0.0, 0.0)
         self.left.reset()
         self.right.reset()
         self.left_pose.reset()
         self.right_pose.reset()
-        self._acc = [0.0, 0.0]
-        self.last_t = None
         return out
 
     def status(self) -> list[str]:
