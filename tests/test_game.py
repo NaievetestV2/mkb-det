@@ -104,7 +104,7 @@ def test_parse_fingers(fingers, ok):
 
 @pytest.mark.parametrize("bad", [{"walk_keys": "wasdx"}, {"walk_keys": "w a "}, {"sprint_key": "hyper"},
                                  {"look_deadzone": 0.2, "look_range": 0.1},
-                                 {"look_deadzone": 0.07}, {"look_follow": 0},
+                                 {"look_deadzone": 0.15}, {"look_follow": 0},
                                  {"walk_deadzone": 1.5}, {"game_left_poses": {"open": "pad:a"}},
                                  {"pad_right_fingers": {"thumb": "a"}}, {"look_invert_y": 1},
                                  {"stick_deadzone": 0.5}, {"wink_ratio": 0.9}])
@@ -179,7 +179,7 @@ def test_view_follows_the_head_and_comes_back_like_face_mode():
 
 def test_small_turns_move_the_view_no_dead_zone():
     look, t = calibrated()
-    dx, *_ = follow(look, synth.face(nose=(-0.02 * FW, 0)), t0=t)   # ~1.5 degrees
+    dx, *_ = follow(look, synth.face(nose=(-0.06 * FW, 0)), t0=t)   # ~4.5 degrees
     assert dx > 40
 
 
@@ -195,7 +195,7 @@ def test_nodding_has_its_own_range():
 def test_past_the_edge_the_view_keeps_turning():
     cfg = Config()
     look, t = calibrated(cfg)
-    dx, _, (vx, vy), _ = follow(look, synth.face(nose=(-0.5 * FW, 0)), t0=t)
+    dx, _, (vx, vy), _ = follow(look, synth.face(nose=(-0.9 * FW, 0)), t0=t)
     assert dx == pytest.approx(cfg.look_follow, rel=0.01)       # following stops at the edge
     assert vx == pytest.approx(cfg.look_speed) and vy == 0
     look, t = calibrated(cfg)
@@ -237,6 +237,48 @@ def test_invert_y_and_recalibrate():
     look.recalibrate()
     assert look.calibrating
     assert look.update(synth.face(nose=(0, 60)), t) == (0.0, 0.0, 0.0, 0.0)
+
+
+def test_calibration_waits_for_a_still_head():
+    """Turning the head while the program starts must not become the neutral: a neutral
+    taken mid-turn makes the view drift or spin for ever (user report)."""
+    look, t = HeadLook(Config()), 0.0
+    for i in range(30):                             # turning the head the whole time
+        look.update(synth.face(nose=(-40 if i % 2 else 40, 0)), t)
+        t += DT
+    assert look.calibrating                         # no neutral was taken from a moving head
+    *_, t = follow(look, synth.face(), t0=t)        # then look straight ahead, still
+    assert not look.calibrating
+
+
+def test_calibration_never_gets_stuck_when_the_head_keeps_moving():
+    look, t = HeadLook(Config()), 0.0
+    for i in range(160):                            # never still, for about 5 seconds
+        look.update(synth.face(nose=(-60 if i % 2 else 60, 0)), t)
+        t += DT
+    assert not look.calibrating                     # a neutral is used anyway, never stuck
+
+
+def test_normal_head_turns_do_not_spin():
+    """First real use: the view spun at every small turn. A casual turn must only follow
+    the head; only a deliberate turn past the edge may keep turning on its own."""
+    cfg = Config()
+    look, t = calibrated(cfg)
+    _, _, v, t = follow(look, synth.face(nose=(-0.2 * FW, 0)), t0=t)      # ~15 degrees
+    assert v == (0.0, 0.0)
+    _, _, v, _ = follow(look, synth.face(nose=(-0.35 * FW, 0)), t0=t)     # ~26 degrees
+    assert 0 < v[0] < cfg.look_speed                 # past the edge, but not full speed yet
+
+
+def test_still_head_jitter_at_two_metres_does_not_move():
+    """Jitter of a face seen far away is about 0.005 face widths; the slack swallows it."""
+    look, t = calibrated()
+    total = 0.0
+    for i in range(60):
+        dx, dy, *_ = look.update(synth.face(nose=(0.6 if i % 2 else -0.6, 0.6)), t)
+        total += abs(dx) + abs(dy)
+        t += DT
+    assert total == 0
 
 
 # --- game mode: walking -------------------------------------------------------------
@@ -349,7 +391,7 @@ def looks(d):
 def test_game_sends_look_every_frame_follow_then_turning():
     cfg = Config()
     d = game().frame(face=synth.face(), n=25)                   # calibration
-    d.clear().frame(face=synth.face(nose=(-60, 0)), n=30)        # 1 s, head turned far right
+    d.clear().frame(face=synth.face(nose=(-100, 0)), n=30)      # 1 s, head turned far right
     v = looks(d)
     assert len(v) == 30                                         # one every frame
     assert sum(x.dx for x in v) == pytest.approx(cfg.look_follow, rel=0.01)
@@ -489,7 +531,7 @@ def test_gamepad_thumbs_are_the_sticks():
 
 
 def test_gamepad_small_thumb_wobble_is_ignored():
-    d = pad().frame(left=grip(), n=10).frame(left=grip(thumb=(0.05, 0.05)), n=1)
+    d = pad().frame(left=grip(), n=10).frame(left=grip(thumb=(0.02, 0.02)), n=1)
     assert (last_state(d).lx, last_state(d).ly) == (0.0, 0.0)
 
 
@@ -520,6 +562,25 @@ def test_gamepad_recalibrate_relearns_rest():
     d.c.recalibrate()
     d.frame(left=grip(thumb=(0, -0.6)), n=10)                  # new rest = pushed thumb
     assert last_state(d).ly == 0.0
+
+
+def test_gamepad_rest_is_learnt_from_a_still_hand():
+    """A rest caught while the thumb is still travelling makes the stick read a constant
+    offset (and shifts the trigger's zero) for the rest of the session."""
+    d = pad()
+    for i in range(8):                                          # thumb on its way to the grip
+        d.frame(left=grip(thumb=(i * 0.06, 0)), right=grip(thumb=(i * 0.06, 0)), n=1)
+    assert d.c.left.rest is None and d.c.right.rest is None     # not from a moving hand
+    d.frame(left=grip(), right=grip(), n=10)                    # then hold still
+    assert d.c.left.rest is not None and d.c.right.rest is not None
+    assert last_state(d) == NEUTRAL
+
+
+def test_gamepad_a_natural_thumb_push_moves_the_stick():
+    """The thumb travels about 1 cm on a real stick; it must not fall inside the dead zone."""
+    d = pad().frame(left=grip(), right=grip(), n=10)
+    d.frame(left=grip(), right=grip(thumb=(0.12, 0)), n=1)
+    assert last_state(d).rx > 0.3
 
 
 # --- executor and backends -----------------------------------------------------------------

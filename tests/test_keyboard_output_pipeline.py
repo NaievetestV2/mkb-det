@@ -232,3 +232,15 @@ def test_camera_backends_listed_for_this_os():
 def test_x11_keysym_for_character(ch, keysym):
     from gesturectl.x11_typer import X11UnicodeTyper
     assert X11UnicodeTyper.keysym_for(ch) == keysym
+
+
+def test_x11_typer_recognises_its_own_left_over_keycode():
+    """A killed run leaves the borrowed keycode mapped on the X server (the mapping
+    outlives the process); it must be recognised and taken back, or each run drains
+    two keycodes until the Thai tests fail with 'no spare X keycodes to borrow'."""
+    from gesturectl.x11_typer import X11UnicodeTyper
+    borrowed = [0x01000E33] * 4 + [0] * 6          # what _set writes, server-padded
+    assert X11UnicodeTyper._borrowed(borrowed)
+    assert not X11UnicodeTyper._borrowed([0] * 10)  # a genuinely empty keycode: found anyway
+    assert not X11UnicodeTyper._borrowed([0x6B, 0, 0x6B, 0] + [0] * 6)   # a real layout
+    assert not X11UnicodeTyper._borrowed([0x01000E33, 0x01000E31, 0, 0] + [0] * 6)

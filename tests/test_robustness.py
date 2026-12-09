@@ -151,6 +151,29 @@ def test_hand_in_front_of_the_face_falls_back_to_the_label():
     assert HandSides().assign([("Left", hand_at(330))], synth.face()) == ["right"]
 
 
+def test_hands_with_almost_the_same_x_keep_their_sides():
+    """Gamepad pose, one hand higher than the other: their x order jitters from frame to
+    frame, but the sides must not flip (the right hand would drive the left stick)."""
+    s = HandSides()
+    right = synth.pose("open", offset=(-18, 160))      # user's right: image left, lower
+    left = synth.pose("open", offset=(18, -160))       # ... and the left hand, higher
+    assert s.assign([("Left", right), ("Right", left)]) == ["right", "left"]
+    right2 = synth.pose("open", offset=(10, 160))      # jitter: the x order flips
+    left2 = synth.pose("open", offset=(-10, -160))
+    assert s.assign([("Left", right2), ("Right", left2)]) == ["right", "left"]
+
+
+def test_one_hand_keeps_its_side_when_both_were_near():
+    """One hand drops out for a frame while both were in front of the face: the side
+    comes from last frame's position, not from the model's label (right about half)."""
+    s = HandSides()
+    face = synth.face()                                # nose at x = 320
+    right = synth.pose("open", offset=(-40, 120))      # in front of the face, slightly left
+    left = synth.pose("open", offset=(40, 120))
+    assert s.assign([("Left", right), ("Right", left)], face) == ["right", "left"]
+    assert s.assign([("Right", right)], face) == ["right"]   # its label says "Right" = wrong
+
+
 def test_never_two_hands_on_one_side():
     from gesturectl.detector import _observation
     obs = _observation(None, [("Left", hand_at(150)), ("Left", hand_at(500))],

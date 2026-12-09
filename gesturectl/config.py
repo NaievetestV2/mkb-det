@@ -50,18 +50,21 @@ class Config:
     # look: the view follows the head like face mode's cursor follows the nose; past the edge
     # of the range it keeps turning (so you can turn around). Head turn is in face widths
     # (head.head_angles); measured on a real face: ~0.013 per degree left/right, ~0.0046 up/down.
-    look_follow: float = 600.0   # mouse pixels the view moves for a head turn of look_range
-    look_range: float = 0.16     # left/right head turn (face widths, ~12 deg) where following ends
-    look_range_y: float = 0.06   # up/down nod (face widths, ~13 deg) where following ends
-    look_edge: float = 0.5       # extra turn past the range (share of it) that gives full speed
-    look_speed: float = 900.0    # mouse pixels per second of continuous turning at full speed
+    # First real use turned far too fast (the view spun at every small turn), so the gain came
+    # down about 4x and the slack 3x: a normal turn of 10 deg now moves the view a little, only
+    # a deliberate turn of ~38 deg reaches full speed, and jitter of a face at 1-2 m is ignored.
+    look_follow: float = 260.0   # mouse pixels the view moves for a head turn of look_range
+    look_range: float = 0.28     # left/right head turn (face widths, ~21 deg) where following ends
+    look_range_y: float = 0.12   # up/down nod (face widths, ~26 deg) where following ends
+    look_edge: float = 0.8       # extra turn past the range (share of it) that gives full speed
+    look_speed: float = 350.0    # mouse pixels per second of continuous turning at full speed
     look_curve: float = 1.0      # >1 = slower start of the continuous turning
-    look_deadzone: float = 0.004 # slack: head jitter smaller than this (face widths) is ignored
+    look_deadzone: float = 0.012 # slack: head jitter smaller than this (face widths) is ignored
     look_invert_y: bool = False
     walk_deadzone: float = 0.35  # left hand offset from its rest place (face widths) before walking
     walk_range: float = 1.0      # (game mode) hand offset that counts as a full push
-    stick_deadzone: float = 0.12 # gamepad: thumb offset (palm widths) that does nothing
-    stick_range: float = 0.45    # gamepad: thumb offset that gives a full stick
+    stick_deadzone: float = 0.05 # gamepad: thumb offset (palm widths) that does nothing
+    stick_range: float = 0.22    # gamepad: thumb offset that gives a full stick
     trigger_range: float = 70.0  # gamepad: extra index bend (degrees) beyond rest for a full trigger
     walk_keys: str = "wasd"      # forward, left, back, right (AZERTY: "zqsd")
     sprint_key: str = "ctrl"

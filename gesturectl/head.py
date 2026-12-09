@@ -25,7 +25,9 @@ from .geometry import FACE_POINTS, L_EYE, NOSE_TIP, R_EYE, Point, ear, mar
 from .timing import Hold
 
 CHEEK_IMG_LEFT, CHEEK_IMG_RIGHT, FOREHEAD, CHIN = 234, 454, 10, 152
-CALIBRATION_FRAMES = 20
+CALIBRATION_FRAMES = 20        # still frames that make up the neutral pose
+CALIBRATION_SLACK = 0.02       # face widths: a frame this far from the others restarts the count
+CALIBRATION_GIVE_UP = 150      # frames (~5 s) after which the neutral so far is used anyway
 
 
 def head_angles(face: Sequence[Point]) -> tuple[float, float]:
@@ -53,13 +55,18 @@ def head_angles(face: Sequence[Point]) -> tuple[float, float]:
 class HeadTracker:
     """Smoothed head angles relative to a calibrated neutral (straight at the screen).
 
-    The neutral is the median of the first CALIBRATION_FRAMES frames with a face,
-    so one bad frame cannot spoil it; recalibrate() starts again.
+    The neutral is the median of CALIBRATION_FRAMES still frames with a face, so one
+    bad frame cannot spoil it; a frame far from the rest (the user was turning their
+    head while the program started) starts the count again, because a neutral taken
+    during a turn makes the view drift or spin for ever. After CALIBRATION_GIVE_UP
+    frames whatever was collected is used, so calibration can never get stuck.
+    recalibrate() starts again.
     """
 
     def __init__(self, min_cutoff: float = 1.5, beta: float = 0.5):
         self.fy, self.fp = OneEuro(min_cutoff, beta), OneEuro(min_cutoff, beta)
         self.samples: list[tuple[float, float]] = []
+        self.seen = 0                          # frames seen while calibrating
         self.neutral: tuple[float, float] | None = None
         self.value = (0.0, 0.0)
 
@@ -68,7 +75,7 @@ class HeadTracker:
         return self.neutral is None
 
     def recalibrate(self) -> None:
-        self.samples, self.neutral = [], None
+        self.samples, self.seen, self.neutral = [], 0, None
         self.fy.reset()
         self.fp.reset()
 
@@ -81,8 +88,14 @@ class HeadTracker:
         yaw, pitch = head_angles(face)
         yaw, pitch = self.fy(yaw, t), self.fp(pitch, t)
         if self.neutral is None:
+            self.seen += 1
+            if self.samples:
+                my = median(s[0] for s in self.samples)
+                mp = median(s[1] for s in self.samples)
+                if abs(yaw - my) > CALIBRATION_SLACK or abs(pitch - mp) > CALIBRATION_SLACK:
+                    self.samples = []          # the head moved: still frames start again
             self.samples.append((yaw, pitch))
-            if len(self.samples) < CALIBRATION_FRAMES:
+            if len(self.samples) < CALIBRATION_FRAMES and self.seen < CALIBRATION_GIVE_UP:
                 return None
             self.neutral = (median(s[0] for s in self.samples), median(s[1] for s in self.samples))
         self.value = (yaw - self.neutral[0], pitch - self.neutral[1])

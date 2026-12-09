@@ -142,9 +142,12 @@ class HandSides:
 
     The model's handedness label alone was wrong about half the time in use (backs
     of hands, hands seen from below, distance). Position is far more reliable:
-    * two hands: the one further to the user's right side is the right hand;
-    * one hand: keep the side it had while it was tracked, else use which side of
-      the face it is on, and only when it is right in front of the face, the label.
+    * two hands: follow last frame's sides when both were seen, so hands held close
+      together (the gamepad pose) cannot swap by jittering past each other; without
+      history the one further to the user's right side is the right hand;
+    * one hand: the side whose hand was here last frame (the nearest of the two when
+      both are close by), else which side of the face it is on, and only with no
+      history at all, the label.
     """
 
     def __init__(self, swap: bool = False):
@@ -157,23 +160,34 @@ class HandSides:
             self.last = {}
             return []
         if len(found) >= 2:
-            sides = _by_position([found[0][1], found[1][1]], self.swap) + ["right"] * (len(found) - 2)
+            sides = self._many([pts for _, pts in found])
         else:
-            label, pts = found[0]
-            c = _centre(pts)
-            palm = math.dist(pts[5], pts[17]) or 1.0
-            near = [s for s, q in self.last.items() if math.dist(q, c) < 2.0 * palm]
-            if len(near) == 1:
-                sides = near
-            elif face is not None and abs(c[0] - face[1][0]) > 0.5 * face_width(face):
-                user_right = c[0] < face[1][0]          # unmirrored: user's right = image left
-                if self.swap:
-                    user_right = not user_right
-                sides = ["right" if user_right else "left"]
-            else:
-                sides = list(assign_hands(found, self.swap))
+            sides = [self._one(found[0], face)]
         self.last = {s: _centre(pts) for s, (_, pts) in zip(sides, found)}
         return sides
+
+    def _many(self, hands: Sequence[Sequence[Point]]) -> list[str]:
+        if len(hands) == 2 and set(self.last) == {"left", "right"}:
+            c0, c1 = _centre(hands[0]), _centre(hands[1])
+            direct = math.dist(self.last["left"], c0) + math.dist(self.last["right"], c1)
+            swapped = math.dist(self.last["right"], c0) + math.dist(self.last["left"], c1)
+            if direct != swapped:                   # a tie falls back to position below
+                return ["left", "right"] if direct < swapped else ["right", "left"]
+        return _by_position(hands[:2], self.swap) + ["right"] * (len(hands) - 2)
+
+    def _one(self, found: tuple[str, Sequence[Point]], face: Sequence[Point] | None) -> str:
+        label, pts = found
+        c = _centre(pts)
+        palm = math.dist(pts[5], pts[17]) or 1.0
+        near = [(s, math.dist(q, c)) for s, q in self.last.items() if math.dist(q, c) < 2.0 * palm]
+        if near:
+            return min(near, key=lambda sd: sd[1])[0]
+        if face is not None and abs(c[0] - face[1][0]) > 0.5 * face_width(face):
+            user_right = c[0] < face[1][0]          # unmirrored: user's right = image left
+            if self.swap:
+                user_right = not user_right
+            return "right" if user_right else "left"
+        return list(assign_hands([found], self.swap))[0]
 
 
 class SearchRegion:

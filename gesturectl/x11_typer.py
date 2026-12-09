@@ -11,11 +11,19 @@ clients to receive the MappingNotify, send press/release through XTest, wait
 again, then restore. Two spare keycodes alternate so a slow client still sees
 the right mapping for the key it is decoding.
 
+The X keyboard mapping outlives the process, so borrowed keycodes must be given
+back: close() does that and is registered with atexit (nothing else calls it).
+A keymap this typer wrote to and never got back is recognised by _borrowed()
+and taken again, so a killed run cannot slowly drain a long-lived X server of
+spare keycodes (which once made the Thai GUI tests fail with "no spare X
+keycodes to borrow").
+
 Only used on Linux; Windows (SendInput KEYEVENTF_UNICODE) and macOS (Quartz
 unicode string) type Unicode directly and need no keymap tricks.
 """
 from __future__ import annotations
 
+import atexit
 import time
 
 
@@ -30,11 +38,20 @@ class X11UnicodeTyper:
         self.settle = settle
         self._spare = self._find_spare_keycodes(2)
         self._next = 0
+        self._closed = False
+        atexit.register(self.close)
+
+    @staticmethod
+    def _borrowed(syms) -> bool:
+        """True for a keycode this typer wrote to earlier and never got back: one
+        direct-Unicode keysym in all four slots, which a real keymap never has."""
+        return len(syms) >= 4 and len(set(syms[:4])) == 1 and syms[0] >= 0x01000000
 
     def _find_spare_keycodes(self, n: int) -> list[int]:
         lo, hi = self.d.display.info.min_keycode, self.d.display.info.max_keycode
         mapping = self.d.get_keyboard_mapping(lo, hi - lo + 1)
-        spare = [lo + i for i, syms in enumerate(mapping) if not any(syms)]
+        spare = [lo + i for i, syms in enumerate(mapping)
+                 if not any(syms) or self._borrowed(syms)]
         if len(spare) < n:
             raise RuntimeError("no spare X keycodes to borrow")
         return spare[-n:]
@@ -64,6 +81,10 @@ class X11UnicodeTyper:
             self.type_char(ch)
 
     def close(self) -> None:
+        """Give the borrowed keycodes back. Idempotent: atexit calls it too."""
+        if self._closed:
+            return
+        self._closed = True
         for kc in self._spare:
             self._set(kc, 0)
         self.d.close()

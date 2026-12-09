@@ -6,7 +6,7 @@ binding is configurable (config.py, game_keymap.py).
 game mode (keyboard + mouse):
 * Face  - look around, like face mode's cursor: the view follows the head
   (turn a little = the view turns a little and stays there; turn back = it comes
-  back), with no dead zone. Past the edge of the range (look_range, about 12
+  back), with no dead zone. Past the edge of the range (look_range, about 21
   degrees) it keeps turning, faster the further you turn, so you can turn
   around. Up/down has its own range: a nod changes the measure about 3x less
   than a turn (tools/check_head_signal.py). Jitter smaller than look_deadzone is
@@ -14,7 +14,7 @@ game mode (keyboard + mouse):
   second between camera frames (output.MotionPump): games need continuous input.
   Head direction is measured against the face itself (head.py), so leaning or
   sitting back does not turn the view; straight ahead is calibrated during the
-  first frames (F9 again).
+  first still frames (F9 again).
 * Left hand  - walking. Where the left hand is, measured from the face in face
   widths, compared with its rest place (learnt when the hand first appears):
   up/down/left/right of it -> W/S/A/D. Any left-hand pose walks; fist = sprint,
@@ -50,6 +50,11 @@ from .head import HeadTracker
 PALM = (0, 5, 9, 13, 17)          # wrist + knuckles: steadier than any fingertip
 WALK_ACTIONS = ("walk", "sprint", "sneak")
 REST_FRAMES = 8                   # frames averaged to learn a rest position
+REST_GIVE_UP = 45                 # frames (~1.5 s) after which the rest so far is used anyway
+REST_SLACK = 0.10                 # face widths: a BodyStick frame this far from the rest
+                                  # samples starts the count again (the hand was moving)
+PAD_REST_SLACK = 0.04             # hand sizes: the same for a gamepad thumb
+PAD_CURL_SLACK = 15.0             # degrees of index curl: the same for the trigger's rest
 
 
 def palm_centre(p: Sequence[Point]) -> Point:
@@ -99,11 +104,12 @@ class BodyStick:
     def __init__(self) -> None:
         self.rest: Point | None = None
         self.samples: list[Point] = []
+        self.seen = 0                           # frames seen while learning the rest place
         self.ref: tuple[float, float, float] | None = None     # nose x, nose y, face width
         self.offset = (0.0, 0.0)
 
     def recalibrate(self) -> None:
-        self.rest, self.samples = None, []
+        self.rest, self.samples, self.seen = None, [], 0
 
     def update(self, p: Sequence[Point] | None, face: Sequence[Point] | None,
                active: bool) -> Point:
@@ -116,8 +122,14 @@ class BodyStick:
         cx, cy = palm_centre(p)
         pos = ((nx - cx) / fw, (cy - ny) / fw)          # unmirrored image: user's right = image left
         if self.rest is None:
+            self.seen += 1
+            if self.samples:                            # only steady frames count as the rest
+                mx = median(s[0] for s in self.samples)
+                my = median(s[1] for s in self.samples)
+                if abs(pos[0] - mx) > REST_SLACK or abs(pos[1] - my) > REST_SLACK:
+                    self.samples = []
             self.samples.append(pos)
-            if len(self.samples) < REST_FRAMES:
+            if len(self.samples) < REST_FRAMES and self.seen < REST_GIVE_UP:
                 self.offset = (0.0, 0.0)
                 return self.offset
             self.rest = (median(s[0] for s in self.samples), median(s[1] for s in self.samples))
@@ -293,13 +305,16 @@ class PadHand:
         self.cfg, self.fingers = cfg, fingers
         self.pose = PoseTracker(cfg.thumb_out)
         self.samples: list[tuple[float, float, float]] = []
+        self.seen = 0                           # frames seen while learning the rest
         self.rest: tuple[float, float, float] | None = None   # thumb x, thumb y, index curl
         self.stick = (0.0, 0.0)
         self.trigger = 0.0
         self.buttons: set[str] = set()
+        self.thumb_raw: tuple[float, float] | None = None     # thumb vs index knuckle, no rest yet
 
     def recalibrate(self) -> None:
-        self.samples, self.rest = [], None
+        self.samples, self.seen, self.rest = [], 0, None
+        self.thumb_raw = None
 
     @staticmethod
     def thumb(p: Sequence[Point]) -> Point:
@@ -311,12 +326,22 @@ class PadHand:
         self.stick, self.trigger, self.buttons = (0.0, 0.0), 0.0, set()
         self.pose.update(p, w)
         if not p:
+            self.thumb_raw = None
             return
         tx, ty = self.thumb(p)
         curl = self.pose.curls.get("index", 0.0)
+        self.thumb_raw = (tx, ty)
         if self.rest is None:
+            self.seen += 1
+            if self.samples:                    # only steady frames count as the rest: a rest
+                mx = median(s[0] for s in self.samples)     # learnt mid-motion makes the stick
+                my = median(s[1] for s in self.samples)     # drift and the trigger half-pressed
+                mc = median(s[2] for s in self.samples)
+                if (abs(tx - mx) > PAD_REST_SLACK or abs(ty - my) > PAD_REST_SLACK
+                        or abs(curl - mc) > PAD_CURL_SLACK):
+                    self.samples = []
             self.samples.append((tx, ty, curl))
-            if len(self.samples) < REST_FRAMES:
+            if len(self.samples) < REST_FRAMES and self.seen < REST_GIVE_UP:
                 return
             self.rest = tuple(median(s[i] for s in self.samples) for i in range(3))  # type: ignore[assignment]
         c, (rx, ry, rc) = self.cfg, self.rest
@@ -377,8 +402,13 @@ class GamepadControl:
     def status(self) -> list[str]:
         s = self.state
         cal = [n for n, h in (("left", self.left), ("right", self.right)) if h.rest is None]
-        lines = [f"mode: gamepad   L ({s.lx:+.2f},{s.ly:+.2f})   R ({s.rx:+.2f},{s.ry:+.2f})"
-                 f"   LT {s.lt:.2f}  RT {s.rt:.2f}",
+
+        def th(h: PadHand) -> str:               # raw thumb: shows whether it is seen moving
+            return "-" if h.thumb_raw is None else f"{h.thumb_raw[0]:+.2f},{h.thumb_raw[1]:+.2f}"
+
+        lines = [f"mode: gamepad   L ({s.lx:+.2f},{s.ly:+.2f}) thumb {th(self.left)}   "
+                 f"R ({s.rx:+.2f},{s.ry:+.2f}) thumb {th(self.right)}   "
+                 f"LT {s.lt:.2f}  RT {s.rt:.2f}",
                  "BUTTONS: " + (" ".join(sorted(s.buttons)) or "-")]
         if cal:
             lines.insert(0, "CALIBRATING " + " + ".join(cal)
