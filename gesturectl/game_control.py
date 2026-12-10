@@ -308,7 +308,7 @@ class HeadLook:
         0 inside the deadband, look_pitch_follow at/past look_range_y, linear between."""
         c = self.cfg
         mag = abs(self.defl[1])
-        eff = min(1.0, max(0.0, (mag - c.look_deadzone) / (c.look_range_y - c.look_deadzone)))
+        eff = min(1.0, max(0.0, (mag - c.look_deadzone_y) / (c.look_range_y - c.look_deadzone_y)))
         v = math.copysign(eff * c.look_pitch_follow, self.defl[1])
         return -v if c.look_invert_y else v
 
@@ -382,7 +382,8 @@ class HeadLook:
         new = [neutral[0], neutral[1]]
         adj = [off[0], off[1]]
         for i in (0, 1):
-            if abs(off[i]) <= 1.5 * self.cfg.look_deadzone:
+            dead = self.cfg.look_deadzone if i == 0 else self.cfg.look_deadzone_y
+            if abs(off[i]) <= 1.5 * dead:
                 new[i] += off[i] * f
                 adj[i] = off[i] * (1.0 - f)
         self.head.neutral = (new[0], new[1])

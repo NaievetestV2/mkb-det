@@ -55,28 +55,37 @@ class Config:
     # Minecraft, so it follows instead (see look_pitch_follow).
     # Head turn is in face widths (head.head_angles); measured on a real face:
     # ~0.013 fw per degree left/right, ~0.0046 up/down.
-    look_range: float = 0.28     # head turn (face widths, ~21 deg) where the turn rate peaks
-    look_range_y: float = 0.20   # nod deflection (face widths, eye-based pitch measure)
+    look_range: float = 0.55     # head turn (face widths, ~42 deg) where the yaw rate peaks.
+                                 # Widened from 0.28 (play10: the whole mapping saturated in
+                                 # the first ~21 deg - "small grid"); measured leans run
+                                 # p50 0.11 / p90 0.29 fw, so response now spreads across
+                                 # the range actually used
+    look_range_y: float = 0.30   # nod deflection (face widths, eye-based pitch measure)
                                  # where the pitch follow reaches its travel limit;
                                  # measured eye pitch spans ~0.5 fw over a full nod
-    look_deadzone: float = 0.05   # stick deadband around centre (face widths, ~4 deg yaw /
-                                  # ~11 deg pitch): inside it the view never turns, leaving
-                                  # room for error and course correction; rest jitter is
-                                  # ~0.01 fw, so this is ~5x the noise, not a hair trigger
+    look_deadzone: float = 0.08   # yaw safe zone (face widths, ~6 deg): inside it the view
+                                  # never turns, leaving room for error and course
+                                  # correction; rest jitter is ~0.01 fw
+    look_deadzone_y: float = 0.04  # pitch safe zone (eye-based fw, ~7 deg): pitch fw-per-
+                                  # degree is ~2.4x smaller than yaw, so a shared deadband
+                                  # would leave pitch dead for ordinary small nods
     look_speed: float = 120.0    # mouse pixels per second of yaw turning at full deflection.
                                  # User plays at ~100% Minecraft sensitivity (~0.61 deg/px),
                                  # so this is ~73 deg/s max; 350 was ~215 deg/s ("360 in half
                                  # a second", play7) and 150 still overshot (play8: filter lag
                                  # plus gain - see HeadLook's tracker tuning)
-    look_curve: float = 2.5      # yaw deflection weighting (expo): fine control near centre,
-                                 # fast at the extremes, like a gamepad stick curve.
+    look_curve: float = 1.5      # yaw deflection weighting (expo): fine control near centre,
+                                 # fast at the extremes, like a gamepad stick curve. Lower
+                                 # than before (2.5) because the widened range already
+                                 # spreads the response; mid leans now turn ~15-25% rate
     look_pitch_follow: float = 90.0    # pitch is bounded, so it FOLLOWS instead of rate:
                                  # px of view pitch at full nod deflection (~55 deg at the
                                  # user's sens, kept clear of Minecraft's ±89.89 deg clamp
                                  # where yaw turns into spin-around-your-feet). A held nod
                                  # holds the view there and stops (play8, play9)
-    look_recenter: float = 0.34  # past this yaw (~26 deg, inside the comfortable neck
-                                 # range) the centre chases the head - see LOOK_RECENTRE_CHASE
+    look_recenter: float = 0.70  # past this yaw (~54 deg) the centre chases the head - see
+                                 # LOOK_RECENTRE_CHASE. Wide like the rest of the grid; the
+                                 # valid-range freeze at 0.85 fw still stops profile garbage
     look_invert_y: bool = False
     walk_deadzone: float = 0.35  # left hand offset from its rest place (face widths) before walking
     walk_range: float = 1.0      # (game mode) hand offset that counts as a full push
@@ -104,7 +113,7 @@ class Config:
             if getattr(self, name) <= 0:
                 raise ValueError(f"config '{name}' must be > 0, got {getattr(self, name)}")
         for name in ("hold_blink", "hold_toggle", "hold_drag", "beta", "pose_hold",
-                     "look_deadzone", "wink_hold", "stick_deadzone"):
+                     "look_deadzone", "look_deadzone_y", "wink_hold", "stick_deadzone"):
             if getattr(self, name) < 0:
                 raise ValueError(f"config '{name}' must be >= 0, got {getattr(self, name)}")
         if not 0 <= self.active_margin < 0.5:
@@ -117,9 +126,9 @@ class Config:
             raise ValueError(f"config 'writing_hand' must be 'right' or 'left', got {self.writing_hand!r}")
         if self.charset not in CHARSETS:
             raise ValueError(f"config 'charset' must be one of {sorted(CHARSETS)}, got {self.charset!r}")
-        if self.look_deadzone >= min(self.look_range, self.look_range_y):
-            raise ValueError("config 'look_deadzone' must be smaller than 'look_range' and "
-                             "'look_range_y'")
+        if self.look_deadzone >= self.look_range or self.look_deadzone_y >= self.look_range_y:
+            raise ValueError("config 'look_deadzone'/'look_deadzone_y' must be smaller than "
+                             "'look_range'/'look_range_y'")
         if self.look_recenter <= self.look_range:
             raise ValueError("config 'look_recenter' must be past 'look_range' (the centre "
                              "only chases once the turn rate is already at full deflection)")

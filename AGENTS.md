@@ -300,6 +300,22 @@ Findings (Tracky Mouse/evia­cam, PhoenixHeadTracker, OpenTrack, FPS camera math
   `look_pitch_follow` 120→90 px (~55 deg, clear of the clamp). Replay: pitch bounded ±90,
   median |vx| 2 px/s, p90 80→47.
 
+### play10: the grid was too small (user: widen everything)
+
+User verdict: "not working since beginning... you mapped a safe zone, and outside that safe
+zone ~45 degrees is like a small grid when it's supposed to be a big grid, way bigger."
+Measured deflections (play9+10): |defl_yaw| p50 0.11-0.12 fw, p90 0.26-0.29, max 0.38-0.59 -
+against a full-rate range of 0.28 fw, so the top of the user's actual travel had nowhere
+to go (saturation -> chase -> freeze all within ~21-26 deg). Widened to match the range
+actually used: `look_range` 0.28->0.55 fw (~42 deg), `look_recenter` 0.34->0.70 (~54 deg;
+valid freeze stays 0.85), `look_curve` 2.5->1.5 (the wide range itself spreads response),
+`look_range_y` 0.20->0.30. Safe zone: yaw deadband 0.05->0.08 fw (~6 deg) and a **separate
+pitch deadband** `look_deadzone_y` 0.04 (eye-pitch fw/deg is ~2.4x smaller than yaw, so a
+shared deadband left ordinary small nods dead - pitch "not working" at session start was
+partly this: neutral/baseline were fine, response just never engaged). Replay play9 on the
+wide grid: |vx| p90 80->41 px/s. Neck-travel note: chase now engages at ~54 deg instead of
+26 - the user's explicit trade for a big grid; snap-back still stops the return instantly.
+
 ### Diagnostics toolkit
 
 - `python main.py game --record FILE` → JSONL landmarks only (t, size, face, hands,
