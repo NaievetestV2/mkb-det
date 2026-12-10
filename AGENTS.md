@@ -72,9 +72,11 @@ Game/gamepad modes are **post-report extensions** (the written report covers han
    flow is to place the left hand at rest and hold still). `F9`/`recalibrate()` resets all of them.
 4. **OneEuro timestamps must strictly increase.** If `t` goes backwards the filter freezes and
    `update()` keeps returning the previous value — tests must thread the returned `t` along.
-5. **Look motion is continuous, not per-frame jumps:** `HeadLook.update` returns follow distance
-   + velocity; `MotionPump` (output.py) emits small `MoveBy` steps at 120 Hz and stops itself
-   0.3 s after frames stop. Games read movementX/Y under pointer lock, so absolute moves are wrong.
+5. **Look motion is continuous, not per-frame jumps:** `HeadLook` is rate control (head as a
+   stick - deflection past `look_deadzone` -> turn rate, past `look_recenter` the centre
+   chases); `MotionPump` (output.py) emits small `MoveBy` steps at 120 Hz from the velocity
+   and stops itself 0.3 s after frames stop. Games read movementX/Y under pointer lock, so
+   absolute moves are wrong.
 6. **x11_typer borrows from the live X server keymap, which outlives the process.**
    `close()` (registered with `atexit`) must give keycodes back, and `_borrowed()` reclaims
    keycodes left by killed runs — otherwise each run eats 2 keycodes and the Thai GUI tests
@@ -153,7 +155,7 @@ same for any recording, minus the gate emulation):
   itself sits at the neutral (`|off| <= look_deadzone`), `held` decays exponentially
   to exact centre (`LOOK_RECENTRE_TAU` 2 s); decay targets 0, not `off`, so pure
   jitter at neutral still moves nothing.
-- **Glance slam (calmed after play5):** full-speed continuous turning started at
+- **Glance slam (calmed after play5; follow model since replaced by the stick model):** full-speed continuous turning started at
   `deadzone + look_edge·look_range` = 0.086 fw, but a casual look down at the keyboard
   reads 0.14–0.21 fw → every glance dived the view at `look_speed` (800, matched to the
   *transient* follow speed of a quick turn — the wrong number for a sustained spin).
@@ -189,6 +191,48 @@ same for any recording, minus the gate emulation):
   lit. Vertical did most of it (play5 replay: |v| > 1 on 106/683 frames, vy = 800).
   Retuned back (350 / 0.10 / curve 2.0) — see the glance-slam bullet above.
 
+### Research: stick-model turning (play6 redesign, user-requested)
+
+User diagnosis after play6 ("turning is completely shit... it's moving then pausing and then
+moving again which when it moves again the movement has to catch up"): the follow-then-saturate
+model moves, stops at its offset, then must catch up - a stutter. They proposed a gamepad-stick
+model with an error room around centre, weighted deflection, continuous turn while leaned, and
+auto-recentering of the centre so 360s are repeated pushes inside comfortable neck travel.
+Research first (2026-12-10), findings:
+
+- **PlayAbility** (commercial head-tracking): head yaw/pitch already shipped as gamepad **stick
+  axes** with angle limits for full deflection + a deadzone resting area, plus a mouse
+  "Continuous Mode" explicitly "for continuous in-game camera rotation". Relative (mouse-like)
+  mode is the recommended one for games. Our redesign is this, with automatic recentring added.
+- **Head-pointing studies** (e.g. MarkerMouse, gyro/opto head mouse): position vs velocity
+  (rate) control compared - rate control suits smooth large-range motion; exponential-after-
+  deadzone transfer functions are standard in head-mouse systems.
+- **OpenTrack practice**: rotation deadzone is kept *small* (0.03-0.2 in tracker units) with
+  curves + Accela adaptive smoothing; their wiki warns a steep centre drifts/oscillates and a
+  completely flat centre feels dead - prefer a smooth shallow centre. Adopted as: modest
+  deadband (0.05 fw) + expo weighting (`look_curve`) over the whole active range, not a huge
+  hard dead zone. (Our measured rest jitter ~0.01 fw makes 0.05 a ~5-sigma room.)
+- **Gamepad sticks**: expo curves (slow near centre for micro-correction, fast at extremes);
+  deadzone just above the noise/drift level (~4-6%) - matches 0.05 fw ≈ 4 deg yaw.
+- **Recentring**: TrackIR/OpenTrack centre is a manual hotkey. Ours is automatic: past
+  `look_recenter` (0.34 fw ≈ 26 deg yaw; comfortable neck rotation is ~30-45 deg, anatomical
+  max 70-90 deg) the neutral chases the pose at `LOOK_RECENTRE_CHASE` 0.25 fw/s with a latch
+  (engage past the limit, disengage only at the inner point - without the latch the chase
+  stops at the limit and parks at full rate, measured in tests). Pitch chase at 0.16 fw.
+- **Minecraft gain**: at the default 50% sensitivity, yaw ≈ 0.15 deg/px, so `look_speed` 350 px/s
+  ≈ 52 deg/s sustained - a 180 in ~3.4 s at full deflection. The in-game slider stays the
+  output knob; do not chase it in code.
+- Trade-off accepted: in stick semantics, looking down at the keyboard *is* a deflection, so
+  the view pitches while you glance (replay play6: pitch turning on 49% of frames in a
+  test-heavy session). The knobs are `look_deadzone`/`look_range_y`; do not re-add follow mode
+  to fix glances - the user chose stick deliberately after living with follow.
+
+Implemented as `HeadLook` v3: pure rate (dx/dy always 0; `look_follow`/`look_edge` removed),
+slew-limited deflection (`LOOK_SLEW_RATE`), posture drift now per-axis and small-offset-only
+so it cannot eat deliberate leans. Tests rewritten around stick semantics
+(`test_head_is_a_stick_deadband_then_weighted_turn`,
+`test_a_turn_held_far_past_the_recentre_keeps_turning_gently`, …).
+
 ### Diagnostics toolkit
 
 - `python main.py game --record FILE` → JSONL landmarks only (t, size, face, hands,
@@ -214,6 +258,9 @@ same for any recording, minus the gate emulation):
   0.10, curve 2.0) and the `BodyStick` no-give-up latch fix above. Tests:
   `test_view_recentres_when_the_head_comes_back_to_neutral`,
   `test_walk_rest_is_not_latched_from_a_moving_hand`.
+- Post-play6: `HeadLook` rewritten as stick/rate control with auto-recentre chase
+  (research section above); `look_follow`/`look_edge` config keys removed (old config
+  files naming them now fail `from_dict` loudly rather than silently - update by hand).
 
 ## Pending (from DEVELOPMENT_LOG.md "สิ่งที่ยังเหลือ")
 

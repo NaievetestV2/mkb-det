@@ -47,30 +47,29 @@ class Config:
     writing_poses: dict = field(default_factory=lambda: dict(WRITING_HAND_DEFAULT))
     other_poses: dict = field(default_factory=lambda: dict(OTHER_HAND_DEFAULT))
     # --- game / gamepad modes (user-requested extension) ---
-    # look: the view follows the head like face mode's cursor follows the nose; past the edge
-    # of the range it keeps turning (so you can turn around). Head turn is in face widths
-    # (head.head_angles); measured on a real face: ~0.013 per degree left/right, ~0.0046 up/down.
-    # First real use turned far too fast (the view spun at every small turn), so the gain came
-    # down about 4x and the slack 3x: a normal turn of 10 deg now moves the view a little, only
-    # a deliberate turn of ~38 deg reaches full speed, and jitter of a face at 1-2 m is ignored.
-    look_follow: float = 260.0   # mouse pixels the view moves for a head turn of look_range
-    look_range: float = 0.28     # left/right head turn (face widths, ~21 deg) where following ends
-    look_range_y: float = 0.10   # up/down nod (face widths, ~22 deg) where following ends;
+    # look: the head is a gamepad stick (rate control, not follow-then-saturate):
+    # inside look_deadzone the view does not move (room to correct aim), past it the view
+    # keeps turning at a speed weighted by the deflection (expo curve), like holding a
+    # stick tilted. Past look_recenter the learnt centre follows the head (chase), so a
+    # 360 turn is repeated pushes of ~26 deg instead of one neck-twisting hold.
+    # Head turn is in face widths (head.head_angles); measured on a real face:
+    # ~0.013 fw per degree left/right, ~0.0046 up/down.
+    look_range: float = 0.28     # head turn (face widths, ~21 deg) where the turn rate peaks
+    look_range_y: float = 0.10   # up/down nod (face widths, ~22 deg) where the rate peaks;
                                  # the pitch signal saturates near the limits of a head nod
                                  # (measured: ordinary nods reach ~0.10 fw, a glance down at
-                                 # the keyboard ~0.14-0.21), so this stays wide enough that
-                                 # a glance does not start a continuous dive
-    look_edge: float = 0.8       # extra turn past the range (share of it) that gives full speed
-    look_speed: float = 350.0    # mouse pixels per second of continuous turning at full
-                                 # speed. 800 (matched to the transient follow speed of a
-                                 # quick head turn) made sustained spins violent once the
-                                 # face stopped being lost mid-turn (play5, user report)
-    look_curve: float = 2.0      # >1 = slower start of the continuous turning: squared, a
-                                 # glance just past the edge creeps (~5 px/s measured reach)
-                                 # instead of jumping to hundreds of px/s
-    look_deadzone: float = 0.03   # slack: head jitter smaller than this (face widths, ~2.5 deg)
-                                  # is ignored; measured face jitter while sitting still is
-                                  # about +-0.025 fw, so less than this makes the view chatter
+                                 # the keyboard ~0.14-0.21)
+    look_deadzone: float = 0.05   # stick deadband around centre (face widths, ~4 deg yaw /
+                                  # ~11 deg pitch): inside it the view never turns, leaving
+                                  # room for error and course correction; rest jitter is
+                                  # ~0.01 fw, so this is ~5x the noise, not a hair trigger
+    look_speed: float = 350.0    # mouse pixels per second of turning at full deflection;
+                                 # ~52 deg/s at Minecraft's default sensitivity (0.15 deg/px)
+    look_curve: float = 1.5      # deflection weighting (expo): >1 = fine control near
+                                 # centre, fast at the extremes, like a gamepad stick curve
+    look_recenter: float = 0.34  # past this yaw (~26 deg, inside the comfortable neck
+                                 # range) the centre chases the head - see LOOK_RECENTRE_CHASE
+    look_recenter_y: float = 0.16   # same for pitch (~35 deg of nod)
     look_invert_y: bool = False
     walk_deadzone: float = 0.35  # left hand offset from its rest place (face widths) before walking
     walk_range: float = 1.0      # (game mode) hand offset that counts as a full push
@@ -91,7 +90,7 @@ class Config:
     def validate(self) -> None:
         positive = ("pinch", "ear", "mar", "gain", "scroll_step", "min_cutoff", "d_cutoff",
                     "commit_gap", "thumb_out", "min_ink", "look_speed", "look_range",
-                    "look_range_y", "look_follow", "look_edge",
+                    "look_range_y", "look_recenter", "look_recenter_y",
                     "look_curve", "walk_deadzone", "walk_range", "head_range_x", "head_range_y",
                     "wink_ratio", "wink_open", "stick_range", "trigger_range")
         for name in positive:
@@ -114,6 +113,10 @@ class Config:
         if self.look_deadzone >= min(self.look_range, self.look_range_y):
             raise ValueError("config 'look_deadzone' must be smaller than 'look_range' and "
                              "'look_range_y'")
+        if self.look_recenter <= self.look_range or self.look_recenter_y <= self.look_range_y:
+            raise ValueError("config 'look_recenter'/'look_recenter_y' must be past "
+                             "'look_range'/'look_range_y' (the centre only chases once the "
+                             "turn rate is already at full deflection)")
         if self.wink_ratio >= self.wink_open:
             raise ValueError("config 'wink_ratio' must be smaller than 'wink_open'")
         if self.stick_deadzone >= self.stick_range:

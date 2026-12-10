@@ -4,17 +4,12 @@ Made for Minecraft-like browser games (EaglercraftX, mcraft.fun), but every
 binding is configurable (config.py, game_keymap.py).
 
 game mode (keyboard + mouse):
-* Face  - look around, like face mode's cursor: the view follows the head
-  (turn a little = the view turns a little and stays there; turn back = it comes
-  back), with no dead zone. Past the edge of the range (look_range, about 21
-  degrees) it keeps turning, faster the further you turn, so you can turn
-  around. Up/down has its own range: a nod changes the measure about 3x less
-  than a turn (tools/check_head_signal.py). Jitter smaller than look_deadzone is
-  taken up as slack. The motion is spread into small steady moves at 120 per
-  second between camera frames (output.MotionPump): games need continuous input.
-  Head direction is measured against the face itself (head.py), so leaning or
-  sitting back does not turn the view; straight ahead is calibrated during the
-  first still frames (F9 again).
+* Face  - look around, the head as a gamepad stick: near centre (inside
+  look_deadzone) the view does not move, leaning the head past it keeps the view
+  turning at a rate weighted by the deflection (expo curve), and past look_recenter
+  the centre follows the head so a 360 is repeated comfortable pushes. Measured
+  against the face itself (head.py), so leaning or sitting back does not turn the
+  view; straight ahead is calibrated during the first still frames (F9 again).
 * Left hand  - walking. Where the left hand is, measured from the face in face
   widths, compared with its rest place (learnt when the hand first appears):
   up/down/left/right of it -> W/S/A/D. Any left-hand pose walks; fist = sprint,
@@ -156,11 +151,11 @@ def stick_vector(offset: tuple[float, float], deadzone: float, full: float
 LOOK_FACE_GAP = 1.0    # seconds a face may vanish (a blink, a hand crossing the face on
                        # its way up) without HeadLook forgetting the head position;
                        # longer = gone for good. Slew makes the return smooth anyway.
-LOOK_SLEW = 0.05       # face widths per frame the head position may move. A face coming
-                       # back can read 0.2+ fw from where it vanished (measured: single
-                       # frame teleports up to 1.68 fw), and moving there in one frame
-                       # kicked the view into a full-speed spin burst; real head turns
-                       # ramp in over a few frames instead.
+LOOK_SLEW_RATE = 1.5   # face widths per second the (slew-limited) deflection may move. A
+                       # face coming back can read 0.2+ fw from where it vanished
+                       # (measured: single-frame teleports up to 1.68 fw), and using that
+                       # at once kicked the view into a full-speed spin burst; real head
+                       # turns ramp in over a few frames instead (fast turns ~2 fw/s).
 LOOK_DRIFT_TAU = 90.0  # seconds for the neutral to follow a posture that keeps changing.
                        # Sitting still is not still over a session: the head sank ~0.1
                        # face widths over 15 minutes of play (measured) - more than the
@@ -171,28 +166,39 @@ LOOK_DRIFT_WARMUP = 30.0   # seconds after calibration during which the neutral 
                        # alone: the first frames are exactly where the neutral came from,
                        # and following them would undo the calibration (measured: a 1 s
                        # turn came out 5% short with no warm-up).
-LOOK_RECENTRE_TAU = 2.0    # seconds for the view to return to exact centre once the head
-                       # itself is back at the neutral. The slack ratchets `held` to a stop
-                       # look_deadzone short of the offset it chased, so without this the
-                       # view parked deadzone/range of a full range off-centre (measured
-                       # play5: 0.03/0.07 = 43% of the up/down range, ~111 px) while the
-                       # head sat at neutral, creeping back only via the 90 s drift.
+LOOK_RECENTRE_CHASE = 0.25   # face widths per second the neutral follows the pose once the
+                       # deflection is past look_recenter(_y). Rate-limited on purpose: the
+                       # deflection (hence the turn rate) then relaxes smoothly to the
+                       # inner point instead of snapping, and while the head keeps turning
+                       # faster than the chase the rate stays pinned near full - continuous
+                       # rotation in repeated pushes, never past ~26 deg of neck twist.
+LOOK_RECENTRE_INNER = 0.35   # where the neutral settles after a chase, as a share of the
+                       # active range above the deadband: past the deadband (so the turn
+                       # continues at a gentle rate), well short of full deflection.
 
 
 class HeadLook:
-    """Head direction -> game view, the way face mode's cursor follows the nose.
+    """Head direction -> game view as a gamepad stick (rate control).
 
-    update() returns (dx, dy, vx, vy): how far the view moves this frame to follow
-    the head (pixels), and the speed of continuous turning past the range edge
-    (pixels per second). x + = right, y + = down.
+    The deflection from the learnt neutral is the stick position: inside
+    `look_deadzone` nothing turns (room to correct aim without moving the mouse),
+    past it the view turns continuously at a speed weighted by the deflection
+    (`look_curve` expo), exactly like holding a tilted stick - Minecraft only ever
+    sees relative deltas under pointer lock, and a held deflection keeps turning
+    instead of moving-then-pausing-then-catching-up (the old follow model's
+    stutter, play5/play6 user report). Past `look_recenter`(_y) the neutral chases
+    the pose (`_recenter`), so 360 degrees is repeated ~26 deg pushes.
+
+    update() returns (dx, dy, vx, vy) for the existing MotionPump interface; dx/dy
+    stay 0 now (pure rate). x + = right, y + = down.
     """
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.head = HeadTracker()
-        self.held: list[float] | None = None      # head position after the slack
-        self.pos = (0.0, 0.0)                     # where following has put the view (pixels)
-        self.value = (0.0, 0.0)                   # head turn in ranges: +-1 = edge
+        self.defl: list[float] | None = None      # slew-limited stick deflection (fw)
+        self._chasing = [False, False]            # per axis: recentre latch (see _recenter)
+        self.value = (0.0, 0.0)                   # deflection in ranges: +-1 = full rate
         self.lost_at: float | None = None         # when the face last disappeared
         self._last_t: float | None = None
         self._neutral_at: float | None = None     # when the neutral was learnt (drift warm-up)
@@ -203,7 +209,8 @@ class HeadLook:
 
     def recalibrate(self) -> None:
         self.head.recalibrate()
-        self.held, self.lost_at, self._last_t = None, None, None
+        self.defl, self.lost_at, self._last_t = None, None, None
+        self._chasing = [False, False]
         self._neutral_at = None
 
     def update(self, face: Sequence[Point] | None, t: float) -> tuple[float, float, float, float]:
@@ -213,82 +220,119 @@ class HeadLook:
         off = self.head.update(face, t)
         if off is None:                           # no face / calibrating: stop, no jump later
             if self.head.calibrating:
-                self.held, self.value, self.lost_at = None, (0.0, 0.0), None
+                self.defl, self.value, self.lost_at = None, (0.0, 0.0), None
                 self._neutral_at = None
             elif self.lost_at is None:
-                self.lost_at = t                  # brief dropout: freeze, keep the slack
+                self.lost_at = t                  # brief dropout: freeze, keep the stick
             elif t - self.lost_at > LOOK_FACE_GAP:
-                self.held, self.value = None, (0.0, 0.0)   # gone for good: re-anchor on return
+                self.defl, self.value = None, (0.0, 0.0)   # gone for good: re-anchor on return
             return 0.0, 0.0, 0.0, 0.0
         if self._neutral_at is None:
             self._neutral_at = t                  # the neutral exists from this frame on
         off = self._drift(off, t, dt)
-        returning = self.lost_at is not None      # first frame back after a brief dropout
+        off = self._recenter(off, dt)
         self.lost_at = None
-        first = self.held is None
-        if first:
-            self.held = list(off)
-        else:
-            for i in (0, 1):                      # slack: small back-and-forth does nothing
-                want = self.held[i]
-                if off[i] - want > c.look_deadzone:
-                    want = off[i] - c.look_deadzone
-                elif want - off[i] > c.look_deadzone:
-                    want = off[i] + c.look_deadzone
-                step = want - self.held[i]
-                if abs(step) > LOOK_SLEW:         # ramp, never jump: no whip after a dropout
-                    want = self.held[i] + math.copysign(LOOK_SLEW, step)
-                self.held[i] = want
-                if abs(off[i]) <= c.look_deadzone:
-                    # head back at the neutral: pull the parked slack position to centre
-                    # (exponential, so a quick pass through neutral barely moves it)
-                    self.held[i] *= math.exp(-dt / LOOK_RECENTRE_TAU)
-        u = self.held[0] / c.look_range
-        v = self.held[1] / c.look_range_y * (-1 if c.look_invert_y else 1)
-        self.value = (u, v)
-        pos = (max(-1.0, min(1.0, u)) * c.look_follow, max(-1.0, min(1.0, v)) * c.look_follow)
-        vx, vy = (math.copysign(min(1.0, max(0.0, abs(a) - 1) / c.look_edge) ** c.look_curve, a)
-                  * c.look_speed for a in (u, v))
-        if first or returning:
-            # a face coming (back) starts from where the view already is: no jump, and
-            # the kept slack means a dropout cannot switch the dead zone off every frame
-            self.pos = pos
-            return 0.0, 0.0, vx, vy
-        dx, dy = pos[0] - self.pos[0], pos[1] - self.pos[1]
-        self.pos = pos
-        return dx, dy, vx, vy
+        if self.defl is None:
+            # first frame (or re-anchor after a long absence): adopt the deflection but
+            # emit nothing yet, so a teleport cannot fling the view before the slew ramps
+            self.defl = list(off)
+            self._set_value()
+            return 0.0, 0.0, 0.0, 0.0
+        reach = LOOK_SLEW_RATE * dt               # ramp, never jump: no whip after a dropout
+        for i in (0, 1):
+            step = off[i] - self.defl[i]
+            self.defl[i] += max(-reach, min(reach, step))
+        self._set_value()
+        return 0.0, 0.0, self._rate(0), self._rate(1)
+
+    def _set_value(self) -> None:
+        c = self.cfg
+        self.value = (self.defl[0] / c.look_range,
+                      self.defl[1] / c.look_range_y * (-1 if c.look_invert_y else 1))
+
+    def _rate(self, i: int) -> float:
+        """Stick deflection -> turn speed (px/s) for one axis."""
+        c = self.cfg
+        dead = c.look_deadzone
+        rng = c.look_range if i == 0 else c.look_range_y
+        mag = abs(self.defl[i])
+        if mag <= dead:
+            return 0.0
+        frac = min(1.0, (mag - dead) / (rng - dead)) ** c.look_curve
+        v = math.copysign(frac * c.look_speed, self.defl[i])
+        return -v if i == 1 and c.look_invert_y else v
+
+    def _recenter(self, off: tuple[float, float], dt: float) -> tuple[float, float]:
+        """Past the recentre limit the centre follows the head (rate-limited), so a long
+        turn is repeated pushes inside a comfortable neck range instead of one twist.
+
+        The neutral walks toward the pose at LOOK_RECENTRE_CHASE fw/s until the deflection
+        is back at the inner point (just past the deadband). The chase latches per axis:
+        it engages past the limit but only disengages at the inner point - without the
+        latch it would stop the moment the deflection dipped under the limit and park at
+        full rate (measured). While the head keeps turning faster than the chase, the
+        deflection stays past the limit and the rate stays near full - the turn never
+        pauses to catch up. When the head stops past the limit, the deflection relaxes to
+        the inner point and the turn eases to a gentle rate; putting the head back to
+        the (new) centre stops it, like easing a stick back.
+        """
+        neutral = self.head.neutral
+        if neutral is None:
+            return off
+        c = self.cfg
+        limits = ((c.look_recenter, c.look_range), (c.look_recenter_y, c.look_range_y))
+        new = [neutral[0], neutral[1]]
+        adj = [off[0], off[1]]
+        for i, (limit, rng) in enumerate(limits):
+            inner = c.look_deadzone + LOOK_RECENTRE_INNER * (rng - c.look_deadzone)
+            if not self._chasing[i] and abs(off[i]) > limit:
+                self._chasing[i] = True           # engaged: keep chasing to the inner point
+            if not self._chasing[i]:
+                continue
+            if abs(off[i]) <= inner:
+                self._chasing[i] = False
+                continue
+            step = min(abs(off[i]) - inner, LOOK_RECENTRE_CHASE * dt)
+            s = 1.0 if off[i] > 0 else -1.0
+            new[i] += s * step
+            adj[i] -= s * step
+        if new != [neutral[0], neutral[1]]:
+            self.head.neutral = (new[0], new[1])
+            self.head.value = (adj[0], adj[1])
+        return adj[0], adj[1]
 
     def _drift(self, off: tuple[float, float], t: float, dt: float) -> tuple[float, float]:
         """Let the neutral follow a posture that keeps changing, so the view does not
         drift away for the rest of the session (measured: the head sinks ~0.1 face
         widths over 15 minutes of play, which is more than the whole up range).
 
-        Three guards, each measured to matter:
+        Two guards, each measured to matter:
         * not during LOOK_DRIFT_WARMUP after calibration - the pose the neutral was
           learnt from is exactly the one being seen, so following it undoes the
           calibration (a 1 s turn came out 5% short without this);
-        * only while the head is *inside* the ranges: a turn held past the edge is a
-          deliberate, continuous rotation and must keep its neutral (following it
-          would stop the rotation);
-        * `held` is decayed by the same factor as the offset, or the slack dead zone
-          would keep the view parked where the old posture put it.
+        * per axis, only while that axis's offset is small (<= 1.5x the deadband):
+          posture sink creeps in through small offsets, while a deliberate lean - or a
+          turn the recentre chase has just settled at its inner point - must keep its
+          neutral, or the rotation would slowly die (the chase owns far turns).
         """
         if self._neutral_at is None or t - self._neutral_at < LOOK_DRIFT_WARMUP:
             return off                            # fresh neutral: leave it alone
-        if abs(self.value[0]) >= 1.0 or abs(self.value[1]) >= 1.0:
-            return off                            # deliberately turning: leave it alone
         neutral = self.head.neutral
         if neutral is None:
             return off
         f = min(1.0, dt / LOOK_DRIFT_TAU)
         if f <= 0.0:
             return off
-        # off is already the offset from the neutral, so the neutral walks f of the way
-        # towards the pose (neutral + off) and the offset shrinks by that same fraction
-        self.head.neutral = (neutral[0] + off[0] * f, neutral[1] + off[1] * f)
-        self.head.value = (off[0] * (1.0 - f), off[1] * (1.0 - f))
-        if self.held is not None:
-            self.held = [h * (1.0 - f) for h in self.held]
+        # off is already the offset from the neutral, so per axis the neutral walks f of
+        # the way towards the pose (neutral + off) and the offset shrinks by that fraction
+        new = [neutral[0], neutral[1]]
+        adj = [off[0], off[1]]
+        for i in (0, 1):
+            if abs(off[i]) <= 1.5 * self.cfg.look_deadzone:
+                new[i] += off[i] * f
+                adj[i] = off[i] * (1.0 - f)
+        self.head.neutral = (new[0], new[1])
+        self.head.value = (adj[0], adj[1])
         return self.head.value
 
 
@@ -388,7 +432,7 @@ class GameControl:
             look = "FACE LOST - view frozen until the face comes back"
         else:
             look = (f"look x {self.look.value[0]:+.2f} y {self.look.value[1]:+.2f} "
-                    f"(+-1 = edge, turns past it)")
+                    f"(+-1 = full rate, past it recentres)")
         rest = "learning rest place" if self.stick.rest is None else (
             f"offset x {self.stick.offset[0]:+.2f} y {self.stick.offset[1]:+.2f}")
         return [f"mode: game   {look}",

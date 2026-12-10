@@ -104,7 +104,7 @@ def test_parse_fingers(fingers, ok):
 
 @pytest.mark.parametrize("bad", [{"walk_keys": "wasdx"}, {"walk_keys": "w a "}, {"sprint_key": "hyper"},
                                  {"look_deadzone": 0.2, "look_range": 0.1},
-                                 {"look_deadzone": 0.15}, {"look_follow": 0},
+                                 {"look_deadzone": 0.15}, {"look_recenter": 0.1},
                                  {"walk_deadzone": 1.5}, {"game_left_poses": {"open": "pad:a"}},
                                  {"pad_right_fingers": {"thumb": "a"}}, {"look_invert_y": 1},
                                  {"stick_deadzone": 0.5}, {"wink_ratio": 0.9}])
@@ -165,66 +165,74 @@ def calibrated(cfg=None):
     return look, t
 
 
-def test_view_follows_the_head_and_comes_back_like_face_mode():
+def test_view_turns_only_past_the_deadband_and_stops_at_centre():
+    """Stick semantics (user redesign after play5/6): inside look_deadzone the view does
+    not move at all (room to correct aim); leaning the head past it turns continuously
+    at a rate weighted by the deflection; head back at centre, the turn stops at once
+    (no parked offset, no catch-up - the heading simply stays where it rotated to)."""
     cfg = Config()
     look, t = calibrated(cfg)
-    turn = 0.1                                                  # face widths, inside the range
-    dx, dy, v, t = follow(look, synth.face(nose=(-turn * FW, 0)), t0=t)   # user turns right
-    expect = (turn - cfg.look_deadzone) / cfg.look_range * cfg.look_follow
-    assert dx == pytest.approx(expect, rel=0.02) and dy == 0 and v == (0.0, 0.0)
-    back, _, v, t = follow(look, synth.face(), t0=t)
-    assert dx + back == pytest.approx(0, abs=cfg.look_deadzone / cfg.look_range * cfg.look_follow + 1)
-    assert v == (0.0, 0.0)
+    turn = cfg.look_deadzone + 0.5 * (cfg.look_range - cfg.look_deadzone)   # half deflection
+    *_, v_last, t = follow(look, synth.face(nose=(-turn * FW, 0)), t0=t)     # user turns right
+    expect = cfg.look_speed * (0.5 ** cfg.look_curve)
+    assert v_last[0] == pytest.approx(expect, rel=0.05) and v_last[1] == 0
+    _, _, v_last, t = follow(look, synth.face(), t0=t)                        # head back to centre
+    assert v_last == (0.0, 0.0)                                               # turn stopped, no drift home
 
 
-def test_small_turns_move_the_view_no_dead_zone():
+def test_small_turns_inside_the_deadband_do_not_move():
     look, t = calibrated()
-    dx, *_ = follow(look, synth.face(nose=(-0.06 * FW, 0)), t0=t)   # ~4.5 degrees
-    assert dx > 20                              # small turns still move the view (dead zone 0.03)
+    *_, v, t = follow(look, synth.face(nose=(-0.04 * FW, 0)), t0=t)   # inside the 0.05 deadband
+    assert v == (0.0, 0.0)
+    *_, v, _ = follow(look, synth.face(nose=(-0.06 * FW, 0)), t0=t)    # just past it: a creep
+    assert 0 < v[0] < 0.05 * Config().look_speed
 
 
 def test_nodding_has_its_own_range():
     cfg = Config()
     look, t = calibrated(cfg)
-    _, dy, v, _ = follow(look, synth.face(nose=(0, 0.04 * FW)), t0=t)
-    assert dy == pytest.approx((0.04 - cfg.look_deadzone) / cfg.look_range_y * cfg.look_follow,
-                               rel=0.02)
-    assert v == (0.0, 0.0)
+    nod = cfg.look_deadzone + 0.5 * (cfg.look_range_y - cfg.look_deadzone)
+    _, _, v, _ = follow(look, synth.face(nose=(0, nod * FW)), t0=t)
+    assert v[1] == pytest.approx(cfg.look_speed * (0.5 ** cfg.look_curve), rel=0.05)
+    assert v[0] == 0.0
 
 
-def test_past_the_edge_the_view_keeps_turning():
+def test_full_deflection_gives_full_rate_and_recentring_keeps_long_turns_going():
     cfg = Config()
     look, t = calibrated(cfg)
-    dx, _, (vx, vy), _ = follow(look, synth.face(nose=(-0.9 * FW, 0)), t0=t)
-    assert dx == pytest.approx(cfg.look_follow, rel=0.01)       # following stops at the edge
-    assert vx == pytest.approx(cfg.look_speed) and vy == 0
-    look, t = calibrated(cfg)
-    edge = cfg.look_range * (1 + cfg.look_edge / 2) + cfg.look_deadzone
-    _, _, (vx, _), _ = follow(look, synth.face(nose=(edge * FW, 0)), t0=t)   # turned left
-    assert vx == pytest.approx(-cfg.look_speed * (0.5 ** cfg.look_curve), rel=0.02)
+    dx, dy, (vx, vy), _ = follow(look, synth.face(nose=(-0.9 * FW, 0)), t0=t)
+    assert (dx, dy) == (0.0, 0.0)                                    # pure rate, no follow jumps
+    assert vx == pytest.approx(cfg.look_speed) and vy == 0           # held past the range: full rate
+    # same held turn for 10 s more: the centre has chased the head (recentred), so the
+    # rate eased off full - the neck is no longer twisted 0.9 fw from centre, yet the
+    # view is still turning (gentle rate at the inner point), and turning the head
+    # further would speed it back up.
+    neutral0 = look.head.neutral
+    *_, v, _ = follow(look, synth.face(nose=(-0.9 * FW, 0)), frames=int(10 / DT), t0=t)
+    assert look.head.neutral != neutral0                             # centre followed the head
+    assert 0 < v[0] < cfg.look_speed
 
 
-def test_view_recentres_when_the_head_comes_back_to_neutral():
-    """The slack ratchets `held` to a stop look_deadzone short of where it was chasing,
-    so after a nod and back the view used to sit ~43% of the up/down range (111 px,
-    measured play5) below centre while the head was already at neutral, creeping back
-    only via the 90 s drift. With the head at neutral the parked position decays home."""
+def test_view_stops_when_the_head_comes_back_to_neutral():
+    """No park and no catch-up (the old follow model's slack-park measured in play5 -
+    view sat ~43% of a range off-centre while the head was forward - and the
+    move-pause-move-again stutter reported in play6): head leaned = turning at a
+    steady rate, head back at centre = stopped within a few frames of slew."""
     cfg = Config()
     look, t = calibrated(cfg)
-    *_, t = follow(look, synth.face(nose=(0, 0.2 * FW)), t0=t)      # nod down
-    assert abs(look.value[1]) > 1.5                                  # deep in the range
-    *_, t = follow(look, synth.face(), frames=8, t0=t)               # head back, just now
-    assert abs(look.value[1]) > 0.2                                  # still parked off-centre
-    *_, t = follow(look, synth.face(), frames=int(8 / DT), t0=t)     # head stays at neutral
-    assert abs(look.value[1]) < 0.05                                 # view back at centre
+    *_, v, t = follow(look, synth.face(nose=(0, 0.12 * FW)), t0=t)      # nod past the pitch range
+    assert v[1] == pytest.approx(cfg.look_speed)                     # steady full rate, no pause
+    *_, v, t = follow(look, synth.face(), frames=30, t0=t)           # head back at centre
+    assert v[0] == pytest.approx(0, abs=1) and v[1] == pytest.approx(0, abs=1)
+    assert abs(look.value[1]) < 0.05                                 # stopped, nothing parked
 
 
-def test_jitter_inside_the_slack_does_not_move():
+def test_jitter_inside_the_deadband_does_not_move():
     look, t = calibrated()
     total = 0.0
     for i in range(60):
-        dx, dy, *_ = look.update(synth.face(nose=(0.4 if i % 2 else -0.4, 0.4)), t)   # +-0.003 fw
-        total += abs(dx) + abs(dy)
+        *_, vx, vy = look.update(synth.face(nose=(0.4 if i % 2 else -0.4, 0.4)), t)   # +-0.003 fw
+        total += abs(vx) + abs(vy)
         t += DT
     assert total == 0
 
@@ -240,28 +248,27 @@ def test_leaning_or_sitting_back_does_not_turn_the_view():
 def test_losing_the_face_does_not_jump_the_view():
     look, t = calibrated()
     _, _, _, t = follow(look, None, frames=5, t0=t)
-    dx, dy, v, _ = follow(look, synth.face(nose=(-0.1 * FW, 0)), t0=t)   # back, head turned
-    # no whip: the slew glides the view to the new head position over the first frames
-    # (~18 px measured) instead of lurching 250 px in one frame
-    assert abs(dx) < 30 and dy == 0 and v == (0.0, 0.0)
+    dx, dy, vx, vy = look.update(synth.face(nose=(-0.1 * FW, 0)), t)   # back, head turned
+    assert dx == 0 and dy == 0 and vx == pytest.approx(0, abs=1) and vy == pytest.approx(0, abs=1)
+    _, _, v, _ = follow(look, synth.face(nose=(-0.1 * FW, 0)), frames=30, t0=t + DT)
+    assert 0 < v[0] < 0.2 * Config().look_speed       # then it ramps to rate, never a whip
 
 
 def test_a_brief_dropout_keeps_the_head_position():
     """The camera loses the face for a frame now and then (measured: every other frame
-    in one run). Forgetting the head position on EVERY missing frame restarted the
-    dead zone from raw values each time, so jitter drove the view while sitting still
+    in one run). Forgetting the stick position on EVERY missing frame re-anchored the
+    deflection from raw values each time, so jitter drove the view while sitting still
     (user report: "rotates all around when I'm not moving")."""
     look, t = calibrated()
-    *_, t = follow(look, synth.face(nose=(-0.1 * FW, 0)), t0=t)
-    held, value = list(look.held), look.value
+    *_, v, t = follow(look, synth.face(nose=(-0.1 * FW, 0)), t0=t)   # leaned: turning
+    defl, value = list(look.defl), look.value
+    assert v[0] > 0
     dx, dy, vx, vy = look.update(None, t)
     assert (dx, dy, vx, vy) == (0.0, 0.0, 0.0, 0.0)   # the view stops without a face
-    assert look.held == held and look.value == value   # but the head position is kept
+    assert look.defl == defl and look.value == value   # but the stick position is kept
     dx, dy, vx, vy = look.update(synth.face(nose=(-0.1 * FW, 0)), t + DT)
-    assert (dx, dy, vx, vy) == (0.0, 0.0, 0.0, 0.0)    # coming back does not jump
-    # slack survived: held tracked from the old position, not re-anchored to the raw
-    # value (which is what forgetting did: off here, dead zone or not)
-    assert look.held[0] == pytest.approx(held[0], abs=0.001)
+    assert vx == pytest.approx(v[0], rel=0.05)         # resumes at the same rate, no jump
+    assert look.defl[0] == pytest.approx(defl[0], abs=0.001)
 
 
 def test_a_face_gone_for_good_is_forgotten():
@@ -272,16 +279,18 @@ def test_a_face_gone_for_good_is_forgotten():
     for _ in range(int(LOOK_FACE_GAP / DT) + 2):
         look.update(None, t)
         t += DT
-    assert look.held is None                          # gone for good
+    assert look.defl is None                          # gone for good
     dx, dy, vx, vy = look.update(synth.face(nose=(-0.2 * FW, 0)), t)
-    assert (dx, dy, vx, vy) == (0.0, 0.0, 0.0, 0.0)    # back elsewhere: still no jump
+    assert (dx, dy, vx, vy) == (0.0, 0.0, 0.0, 0.0)    # back elsewhere: re-anchor, still no jump
+    _, _, v, _ = follow(look, synth.face(nose=(-0.2 * FW, 0)), frames=30, t0=t + DT)
+    assert v[0] > 0                                    # then the stick takes over from there
 
 
 def test_invert_y_and_recalibrate():
     cfg = Config(look_invert_y=True)
     look, t = calibrated(cfg)
-    _, dy, _, t = follow(look, synth.face(nose=(0, 0.04 * FW)), t0=t)
-    assert dy < 0                                               # down is up when inverted
+    _, _, v, t = follow(look, synth.face(nose=(0, 0.08 * FW)), t0=t)
+    assert v[1] < 0                                               # down is up when inverted
     look.recalibrate()
     assert look.calibrating
     assert look.update(synth.face(nose=(0, 60)), t) == (0.0, 0.0, 0.0, 0.0)
@@ -342,17 +351,20 @@ def test_a_posture_that_stays_put_becomes_the_new_neutral():
     assert abs(look.value[1]) < 0.02                   # neutral followed: no slow sink
 
 
-def test_a_turn_held_past_the_edge_keeps_its_neutral():
-    """Holding the head past the edge is how a continuous turn is asked for; if the
-    neutral followed it, the rotation would stop after a few seconds."""
+def test_a_turn_held_far_past_the_recentre_keeps_turning_gently():
+    """Holding the head far turned is how a long turn is asked for. The centre chases the
+    pose (recentring), so the neck ends up only the inner offset from centre - but the
+    deflection stays past the deadband, so the view keeps turning at a gentle rate
+    instead of stopping (the old follow model either saturated or stopped outright)."""
     cfg = Config()
     look, t = calibrated(cfg)
-    face = synth.face(nose=(-0.9 * FW, 0))             # past the edge, held still
+    face = synth.face(nose=(-0.9 * FW, 0))             # far past the recentre limit, held still
     for _ in range(int(60 / DT)):
         look.update(face, t)
         t += DT
     _, _, vx, vy = look.update(face, t)
-    assert vx == pytest.approx(cfg.look_speed) and vy == 0
+    assert 0 < vx < cfg.look_speed and vy == 0          # still turning, eased off full rate
+    assert abs(look.defl[0]) < cfg.look_range           # neck no longer twisted 0.9 fw
 
 
 def test_status_says_why_the_view_stopped():
@@ -367,24 +379,25 @@ def test_status_says_why_the_view_stopped():
     assert any("CALIBRATING" in line for line in d.c.status())
 
 
-def test_normal_head_turns_do_not_spin():
-    """First real use: the view spun at every small turn. A casual turn must only follow
-    the head; only a deliberate turn past the edge may keep turning on its own."""
+def test_head_is_a_stick_deadband_then_weighted_turn():
+    """Stick semantics: inside the deadband a casual turn does nothing (room for error);
+    leaned further, the view turns continuously at a rate weighted by the deflection -
+    the user holds the lean to keep turning, recentres the head to stop."""
     cfg = Config()
     look, t = calibrated(cfg)
-    _, _, v, t = follow(look, synth.face(nose=(-0.2 * FW, 0)), t0=t)      # ~15 degrees
+    _, _, v, t = follow(look, synth.face(nose=(-0.04 * FW, 0)), t0=t)     # ~3 deg, in the deadband
     assert v == (0.0, 0.0)
-    _, _, v, _ = follow(look, synth.face(nose=(-0.35 * FW, 0)), t0=t)     # ~26 degrees
-    assert 0 < v[0] < cfg.look_speed                 # past the edge, but not full speed yet
+    _, _, v, _ = follow(look, synth.face(nose=(-0.2 * FW, 0)), t0=t)      # ~15 deg lean
+    assert 0 < v[0] < cfg.look_speed                 # turning, weighted - not full rate yet
 
 
 def test_still_head_jitter_at_two_metres_does_not_move():
-    """Jitter of a face seen far away is about 0.005 face widths; the slack swallows it."""
+    """Jitter of a face seen far away is about 0.005 face widths; the deadband swallows it."""
     look, t = calibrated()
     total = 0.0
     for i in range(60):
-        dx, dy, *_ = look.update(synth.face(nose=(0.6 if i % 2 else -0.6, 0.6)), t)
-        total += abs(dx) + abs(dy)
+        *_, vx, vy = look.update(synth.face(nose=(0.6 if i % 2 else -0.6, 0.6)), t)
+        total += abs(vx) + abs(vy)
         t += DT
     assert total == 0
 
@@ -512,13 +525,13 @@ def looks(d):
     return [c for c in d.out if isinstance(c, LookVelocity)]
 
 
-def test_game_sends_look_every_frame_follow_then_turning():
+def test_game_sends_look_every_frame_pure_rate():
     cfg = Config()
     d = game().frame(face=synth.face(), n=25)                   # calibration
-    d.clear().frame(face=synth.face(nose=(-100, 0)), n=30)      # 1 s, head turned far right
+    d.clear().frame(face=synth.face(nose=(-100, 0)), n=30)      # 1 s, head leaned far right
     v = looks(d)
     assert len(v) == 30                                         # one every frame
-    assert sum(x.dx for x in v) == pytest.approx(cfg.look_follow, rel=0.01)
+    assert all(x.dx == 0 and x.dy == 0 for x in v)              # pure rate: no follow jumps
     assert v[-1].vx == pytest.approx(cfg.look_speed) and v[-1].vy == 0
     assert not any(isinstance(c, MoveBy) for c in d.out)        # no per-frame jumps
 
