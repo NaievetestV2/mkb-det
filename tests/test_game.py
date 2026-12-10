@@ -104,7 +104,7 @@ def test_parse_fingers(fingers, ok):
 
 @pytest.mark.parametrize("bad", [{"walk_keys": "wasdx"}, {"walk_keys": "w a "}, {"sprint_key": "hyper"},
                                  {"look_deadzone": 0.2, "look_range": 0.1},
-                                 {"look_deadzone": 0.15}, {"look_recenter": 0.1},
+                                 {"look_deadzone": 0.2}, {"look_recenter": 0.1},
                                  {"walk_deadzone": 1.5}, {"game_left_poses": {"open": "pad:a"}},
                                  {"pad_right_fingers": {"thumb": "a"}}, {"look_invert_y": 1},
                                  {"stick_deadzone": 0.5}, {"wink_ratio": 0.9}])
@@ -220,7 +220,7 @@ def test_view_stops_when_the_head_comes_back_to_neutral():
     steady rate, head back at centre = stopped within a few frames of slew."""
     cfg = Config()
     look, t = calibrated(cfg)
-    *_, v, t = follow(look, synth.face(nose=(0, 0.12 * FW)), t0=t)      # nod past the pitch range
+    *_, v, t = follow(look, synth.face(nose=(0, 0.2 * FW)), t0=t)       # nod past the pitch range
     assert v[1] == pytest.approx(cfg.look_speed)                     # steady full rate, no pause
     *_, v, t = follow(look, synth.face(), frames=30, t0=t)           # head back at centre
     assert v[0] == pytest.approx(0, abs=1) and v[1] == pytest.approx(0, abs=1)
@@ -389,6 +389,20 @@ def test_head_is_a_stick_deadband_then_weighted_turn():
     assert v == (0.0, 0.0)
     _, _, v, _ = follow(look, synth.face(nose=(-0.2 * FW, 0)), t0=t)      # ~15 deg lean
     assert 0 < v[0] < cfg.look_speed                 # turning, weighted - not full rate yet
+
+
+def test_pitch_is_suppressed_while_turned_far_sideways():
+    """Play7's corkscrew: turning far left drooped the measured pitch ~-0.1 fw (yaw-pitch
+    coupling in 2D landmarks), so the view dived at full pitch rate while yawing. Pitch
+    authority fades with yaw deflection; the same nod at centre keeps full authority,
+    and a deliberate nod past the pitch range still turns at centre."""
+    cfg = Config()
+    look, t = calibrated(cfg)
+    *_, v, t = follow(look, synth.face(nose=(0.5 * FW, -0.1 * FW)), t0=t)   # yawed far, pitch drooped
+    assert v[0] < 0 and abs(v[1]) < 0.1 * cfg.look_speed                    # turning, barely pitching
+    look2, t2 = calibrated(cfg)
+    *_, v2, _ = follow(look2, synth.face(nose=(0, -0.1 * FW)), t0=t2)       # same pitch at centre
+    assert abs(v2[1]) > abs(v[1]) * 2                                       # full authority there
 
 
 def test_still_head_jitter_at_two_metres_does_not_move():

@@ -55,21 +55,26 @@ class Config:
     # Head turn is in face widths (head.head_angles); measured on a real face:
     # ~0.013 fw per degree left/right, ~0.0046 up/down.
     look_range: float = 0.28     # head turn (face widths, ~21 deg) where the turn rate peaks
-    look_range_y: float = 0.10   # up/down nod (face widths, ~22 deg) where the rate peaks;
-                                 # the pitch signal saturates near the limits of a head nod
-                                 # (measured: ordinary nods reach ~0.10 fw, a glance down at
-                                 # the keyboard ~0.14-0.21)
+    look_range_y: float = 0.16   # up/down nod (face widths, ~35 deg) where the rate peaks;
+                                 # wide because the measured pitch signal saturates near the
+                                 # limits of a nod AND droops ~-0.1 fw when turning far left
+                                 # (cross-coupling, play7) - a wide range keeps that droop
+                                 # at a gentle rate instead of a corkscrew dive
     look_deadzone: float = 0.05   # stick deadband around centre (face widths, ~4 deg yaw /
                                   # ~11 deg pitch): inside it the view never turns, leaving
                                   # room for error and course correction; rest jitter is
                                   # ~0.01 fw, so this is ~5x the noise, not a hair trigger
-    look_speed: float = 350.0    # mouse pixels per second of turning at full deflection;
-                                 # ~52 deg/s at Minecraft's default sensitivity (0.15 deg/px)
-    look_curve: float = 1.5      # deflection weighting (expo): >1 = fine control near
-                                 # centre, fast at the extremes, like a gamepad stick curve
+    look_speed: float = 150.0    # mouse pixels per second of turning at full deflection.
+                                 # User plays at ~100% Minecraft sensitivity (~0.61 deg/px),
+                                 # so this is ~92 deg/s max; the previous 350 was ~215 deg/s
+                                 # sustained ("360 in half a second", play7)
+    look_curve: float = 2.0      # deflection weighting (expo): >1 = fine control near
+                                 # centre, fast at the extremes, like a gamepad stick curve.
+                                 # Squared, just past the deadband creeps at ~4 deg/s
     look_recenter: float = 0.34  # past this yaw (~26 deg, inside the comfortable neck
                                  # range) the centre chases the head - see LOOK_RECENTRE_CHASE
-    look_recenter_y: float = 0.16   # same for pitch (~35 deg of nod)
+    look_recenter_y: float = 0.22   # same for pitch (~48 deg of nod; pitch signal tops out
+                                 # around 0.27 fw measured, so this rarely engages)
     look_invert_y: bool = False
     walk_deadzone: float = 0.35  # left hand offset from its rest place (face widths) before walking
     walk_range: float = 1.0      # (game mode) hand offset that counts as a full push

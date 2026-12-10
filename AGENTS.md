@@ -233,6 +233,24 @@ so it cannot eat deliberate leans. Tests rewritten around stick semantics
 (`test_head_is_a_stick_deadband_then_weighted_turn`,
 `test_a_turn_held_far_past_the_recentre_keeps_turning_gently`, …).
 
+### play7 (stick v3 live): gain was the violence, pitch corkscrewed on yaw
+
+User live verdict: correction zone works, continuous looking works, but leaning a little past
+the deadband "rotates 360 degrees in half a second" and the view "moves rapidly into an obtuse
+triangle". Replay of play7 (236 s, 10.0 fps steady, face 99.8%) traced both:
+
+- **Gain, not the model:** |vx| sat at the 350 px/s cap for 208 frames; longest episode
+  integrated 977 px. The user plays at **~100% Minecraft sensitivity** (≈0.61 deg/px, measured
+  formula `1.2*(0.6s+0.2)^3`), so 350 px/s was ~215 deg/s sustained. `look_speed` is now
+  150 px/s (~92 deg/s max at their sens), `look_curve` 2.0 so just past the deadband creeps
+  at ~4 deg/s. Do not raise it back without re-measuring in deg/s at the user's sens.
+- **Yaw-pitch coupling (the corkscrew):** raw pitch droops to −0.09…−0.11 fw when yaw is
+  −0.5…−0.6 (2D forehead/chin landmarks under yaw; corr(yaw,pitch)=+0.43), so pitch saturated
+  during left turns - both axes >200 px/s on 163 frames. Fixes: `look_range_y` 0.10→0.16,
+  `look_recenter_y` 0.16→0.22, and pitch authority fades with yaw deflection
+  (`LOOK_PITCH_YAW_RANGE` 0.5 fw to `LOOK_PITCH_YAW_FLOOR` 0.25). Replay: diagonal frames
+  163→5, |vy| p90 350→30. A true fix would use MediaPipe's 3D pose matrix - noted, not done.
+
 ### Diagnostics toolkit
 
 - `python main.py game --record FILE` → JSONL landmarks only (t, size, face, hands,

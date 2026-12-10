@@ -175,6 +175,11 @@ LOOK_RECENTRE_CHASE = 0.25   # face widths per second the neutral follows the po
 LOOK_RECENTRE_INNER = 0.35   # where the neutral settles after a chase, as a share of the
                        # active range above the deadband: past the deadband (so the turn
                        # continues at a gentle rate), well short of full deflection.
+LOOK_PITCH_YAW_RANGE = 0.5   # fw of yaw deflection over which pitch authority fades to the
+LOOK_PITCH_YAW_FLOOR = 0.25  # floor. Measured play7: turning far left droops the pitch
+                       # signal ~-0.1 fw (2D landmark geometry, yaw-pitch coupling), which
+                       # at full pitch gain corkscrewed the view diagonally. Deliberate
+                       # pitch-while-far-yawed aiming is rare; straight-ahead pitch is full.
 
 
 class HeadLook:
@@ -259,6 +264,9 @@ class HeadLook:
         if mag <= dead:
             return 0.0
         frac = min(1.0, (mag - dead) / (rng - dead)) ** c.look_curve
+        if i == 1:
+            frac *= max(LOOK_PITCH_YAW_FLOOR,
+                        1.0 - abs(self.defl[0]) / LOOK_PITCH_YAW_RANGE)
         v = math.copysign(frac * c.look_speed, self.defl[i])
         return -v if i == 1 and c.look_invert_y else v
 
