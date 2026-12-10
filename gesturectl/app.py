@@ -117,6 +117,9 @@ class App:
             return f"recalibrating in {math.ceil(left)}s - look at your game"
         left = self.pipeline.startup_left(t)
         if left > 0:
+            if self.pipeline.mode == "game":
+                return (f"calibrating in {math.ceil(left)}s - look at your game, hold still, "
+                        f"left hand resting still too (walk centre)")
             return f"calibrating in {math.ceil(left)}s - look at your game and hold still"
         return ""
 

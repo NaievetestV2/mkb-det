@@ -45,8 +45,8 @@ from .head import HeadTracker
 PALM = (0, 5, 9, 13, 17)          # wrist + knuckles: steadier than any fingertip
 WALK_ACTIONS = ("walk", "sprint", "sneak")
 REST_FRAMES = 8                   # frames averaged to learn a rest position
-REST_GIVE_UP = 45                 # gamepad only: frames after which the rest so far is used
-                                  # anyway (BodyStick has no give-up - see its update)
+REST_GIVE_UP = 45                 # frames after which the rest so far is used anyway;
+                                  # BodyStick only accepts a spread-checked still stretch
 REST_SLACK = 0.10                 # face widths: a BodyStick frame this far from the rest
                                   # samples starts the count again (the hand was moving)
 PAD_REST_SLACK = 0.04             # hand sizes: the same for a gamepad thumb
@@ -100,11 +100,13 @@ class BodyStick:
     def __init__(self) -> None:
         self.rest: Point | None = None
         self.samples: list[Point] = []
+        self.best: list[Point] = []              # longest TRULY still stretch (give-up pool)
+        self.seen = 0                            # active frames seen while learning
         self.ref: tuple[float, float, float] | None = None     # nose x, nose y, face width
         self.offset = (0.0, 0.0)
 
     def recalibrate(self) -> None:
-        self.rest, self.samples = None, []
+        self.rest, self.samples, self.best, self.seen = None, [], [], 0
 
     def update(self, p: Sequence[Point] | None, face: Sequence[Point] | None,
                active: bool) -> Point:
@@ -117,25 +119,42 @@ class BodyStick:
         cx, cy = palm_centre(p)
         pos = ((nx - cx) / fw, (cy - ny) / fw)          # unmirrored image: user's right = image left
         if self.rest is None:
+            self.seen += 1
             if self.samples:                            # only steady frames count as the rest
                 mx = median(s[0] for s in self.samples)
                 my = median(s[1] for s in self.samples)
                 if abs(pos[0] - mx) > REST_SLACK or abs(pos[1] - my) > REST_SLACK:
+                    self._remember(self.samples)
                     self.samples = []
             self.samples.append(pos)
-            if len(self.samples) < REST_FRAMES:
-                # No give-up here (unlike HeadTracker/PadHand): measured, a hand raised
-                # already sweeping up/down latched its rest mid-sweep from the single
-                # sample the reset had just kept, and every later sweep extreme read as
-                # full forward/back ("walking got worse", play5). A sweep's turning
-                # point holds still for ~3 frames - never REST_FRAMES - so waiting for a
-                # real still stretch is the only safe learn; the status line says
-                # "learning rest place" until then.
+            if len(self.samples) >= REST_FRAMES:
+                self.rest = (median(s[0] for s in self.samples), median(s[1] for s in self.samples))
+            elif self.seen >= REST_GIVE_UP:
+                # Give-up, but only onto a TRULY still stretch (see _remember): measured,
+                # a hand sweeping up/down pauses at its turning points for ~3-6 frames with
+                # 0.15-0.19 fw of travel - those never qualify, so the sweep never latches
+                # (play5), while a hand resting with slight jitter learns here instead of
+                # never (play12's rushed startup still needs a real pause - status prompts).
+                self._remember(self.samples)
+                if self.best:
+                    self.rest = (median(s[0] for s in self.best), median(s[1] for s in self.best))
+                else:
+                    self.seen, self.samples = 0, []
+            if self.rest is None:
                 self.offset = (0.0, 0.0)
                 return self.offset
-            self.rest = (median(s[0] for s in self.samples), median(s[1] for s in self.samples))
         self.offset = (pos[0] - self.rest[0], pos[1] - self.rest[1])
         return self.offset
+
+    def _remember(self, stretch: list[Point]) -> None:
+        """Keep the longest stretch that is genuinely still: >=5 frames spanning <0.06 fw
+        per axis. A sweep's turning point drifts through that window (spread 0.15+), so it
+        can never become the give-up rest."""
+        if len(stretch) < 5 or len(stretch) <= len(self.best):
+            return
+        if (max(s[0] for s in stretch) - min(s[0] for s in stretch) < 0.06
+                and max(s[1] for s in stretch) - min(s[1] for s in stretch) < 0.06):
+            self.best = list(stretch)
 
 
 def stick_vector(offset: tuple[float, float], deadzone: float, full: float

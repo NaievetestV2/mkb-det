@@ -186,7 +186,7 @@ def test_small_turns_inside_the_deadband_do_not_move():
     look, t = calibrated()
     *_, v, t = follow(look, synth.face(nose=(-0.04 * FW, 0)), t0=t)   # inside the 0.05 deadband
     assert v == (0.0, 0.0)
-    *_, v, _ = follow(look, synth.face(nose=(-0.16 * FW, 0)), t0=t)   # just past it: a creep
+    *_, v, _ = follow(look, synth.face(nose=(-0.14 * FW, 0)), t0=t)   # just past it: a creep
     assert 0 < v[0] < 0.05 * Config().look_speed
 
 
@@ -502,6 +502,22 @@ def test_walk_rest_is_not_latched_from_a_moving_hand():
     d.frame(left=walk_hand(), face=FACE, n=10)            # hold still at the rest place
     assert d.c.stick.rest is not None and d.c.keys == []
     d.frame(left=walk_hand(0, -0.5), face=FACE, n=3)      # and now walking works
+    assert sorted(d.c.keys) == ["w"]
+
+
+def test_walk_rest_give_up_uses_a_truly_still_stretch():
+    """A hand resting with slight jitter never collects 8 samples within REST_SLACK of a
+    fixed median if it wanders slowly, so the give-up may use the longest TRULY still
+    stretch (>=5 frames, <0.06 fw spread). A sweep's turning points drift 0.15+ fw through
+    any 5-frame window (play5 measured) and can never qualify - see the sweep test above."""
+    d = game()
+    for i in range(40):                                   # moving hand first (seen builds up)
+        d.frame(left=walk_hand(0, 1.2 * math.sin(i * 0.6)), face=FACE, n=1)
+    assert d.c.stick.rest is None
+    for i in range(6):                                    # then resting with slight jitter
+        d.frame(left=walk_hand(0, 0.02 if i % 2 else -0.02), face=FACE, n=1)
+    assert d.c.stick.rest is not None                     # learnt via the give-up stretch
+    d.frame(left=walk_hand(0, -0.5), face=FACE, n=3)
     assert sorted(d.c.keys) == ["w"]
 
 

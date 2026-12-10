@@ -64,12 +64,11 @@ Game/gamepad modes are **post-report extensions** (the written report covers han
 3. **Calibration learns only from still frames.** `HeadTracker`, `BodyStick` (walk) and `PadHand`
    (gamepad rest) take a median of N frames and **restart the count when a frame is far from the
    ones collected** (a neutral/rest caught mid-motion makes the view drift or the stick read a
-   constant offset for the whole session), with a give-up cap so calibration can never stick —
-   **except `BodyStick`, which has no give-up**: a hand raised already sweeping up/down latched
-   its rest mid-sweep at the cap (play5 measured: 1-frame sample, keys flipped W/S), and a
-   sweep's turning point never holds still for `REST_FRAMES`, so the walk rest is learnt only
-   from a full still stretch (status shows "learning rest place" meanwhile; the README startup
-   flow is to place the left hand at rest and hold still). `F9`/`recalibrate()` resets all of them.
+   constant offset for the whole session), with a give-up cap so calibration can never stick.
+   `BodyStick`'s give-up is **spread-guarded** (only a >=5-frame stretch spanning <0.06 fw per
+   axis qualifies - a sweeping hand's turning points drift 0.15+ fw and never do, measured
+   play5/play12); status shows "learning rest place" meanwhile, and the game-mode countdown
+   prompt names the left-hand step. `F9`/`recalibrate()` resets all of them.
 4. **OneEuro timestamps must strictly increase.** If `t` goes backwards the filter freezes and
    `update()` keeps returning the previous value — tests must thread the returned `t` along.
 5. **Look motion is continuous, not per-frame jumps:** `HeadLook` is rate control for yaw
@@ -329,6 +328,25 @@ still covers custom narrow configs (tested on one). Replay play11: |vx| p50 0 / 
 p90 28 px/s (was 14/50 at the 0.55 grid, 80+ narrow) - response now proportional across
 the leans actually used. If the user still feels it too coarse/fast, the remaining knob
 is `look_speed` in deg/s at their 100% MC sens - do not re-narrow the range.
+
+### play12: sequential pulses + rushed startup (walking)
+
+Two complaints: walking dead again, and movement back to "sequential mouse inputs instead of
+continuous" (the widest grid was "better but still not working due to the aforementioned fact").
+
+- **Walking:** replay shows the left hand was simply absent for t=10-50 s and moving when it
+  appeared; the first full still stretch completed at t=80 s (of 107). No give-up can invent a
+  rest that was never held - but the countdown prompt never mentioned the hand, so it now
+  does for game mode. `BodyStick` also regained a give-up, now guarded by measured stillness
+  (longest stretch with <0.06 fw spread; sweep turning points at 0.15-0.19 fw can never
+  qualify - verified offline on play5+play12 landmarks, invariant 3 updated).
+- **Sequential feel:** at the widest grid the p90 lean produced ~13 px/s - the 120 Hz pump
+  emits that as isolated 1px pulses (~0.2 s apart), which reads as sequential steps, not the
+  continuous locked motion of the play8 rates. Fix is gain shaping, not grid narrowing:
+  `look_curve` 1.2->1.0 (linear) and `look_speed` 120->180 (max ~110 deg/s only at a ~65 deg
+  lean; typical leans now 20-50 px/s continuous). Pitch grid back to responsive
+  (`look_range_y` 0.45->0.30, deadband_y 0.06->0.04; play12 pitch_pos only reached
+  -17..+21 px on the wide pitch grid - too weak to notice).
 
 ### Diagnostics toolkit
 
