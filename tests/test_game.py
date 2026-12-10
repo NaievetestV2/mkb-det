@@ -201,7 +201,22 @@ def test_past_the_edge_the_view_keeps_turning():
     look, t = calibrated(cfg)
     edge = cfg.look_range * (1 + cfg.look_edge / 2) + cfg.look_deadzone
     _, _, (vx, _), _ = follow(look, synth.face(nose=(edge * FW, 0)), t0=t)   # turned left
-    assert vx == pytest.approx(-cfg.look_speed / 2, rel=0.02)
+    assert vx == pytest.approx(-cfg.look_speed * (0.5 ** cfg.look_curve), rel=0.02)
+
+
+def test_view_recentres_when_the_head_comes_back_to_neutral():
+    """The slack ratchets `held` to a stop look_deadzone short of where it was chasing,
+    so after a nod and back the view used to sit ~43% of the up/down range (111 px,
+    measured play5) below centre while the head was already at neutral, creeping back
+    only via the 90 s drift. With the head at neutral the parked position decays home."""
+    cfg = Config()
+    look, t = calibrated(cfg)
+    *_, t = follow(look, synth.face(nose=(0, 0.2 * FW)), t0=t)      # nod down
+    assert abs(look.value[1]) > 1.5                                  # deep in the range
+    *_, t = follow(look, synth.face(), frames=8, t0=t)               # head back, just now
+    assert abs(look.value[1]) > 0.2                                  # still parked off-centre
+    *_, t = follow(look, synth.face(), frames=int(8 / DT), t0=t)     # head stays at neutral
+    assert abs(look.value[1]) < 0.05                                 # view back at centre
 
 
 def test_jitter_inside_the_slack_does_not_move():
@@ -393,6 +408,22 @@ def test_walking_is_measured_from_the_face_not_the_image():
     face = [(x + lean, y) if i != 1 else (x, y) for i, (x, y) in enumerate(face)]
     d.frame(left=synth.pose("open", offset=(lean, 0)), face=face, n=3)
     assert d.c.keys == []
+
+
+def test_walk_rest_is_not_latched_from_a_moving_hand():
+    """Play5: the left hand entered the frame already sweeping up/down to walk with.
+    The rest give-up latched mid-sweep (from the one sample a reset had just kept), so
+    every later sweep extreme read as full forward/back - "walking got worse". A sweep
+    never holds still for REST_FRAMES, so no rest may be learnt from one; holding the
+    hand still afterwards still learns it (the README startup flow)."""
+    d = game()
+    for i in range(60):                                   # well past the old give-up cap
+        d.frame(left=walk_hand(0, 1.5 * math.sin(i * 0.5)), face=FACE, n=1)
+    assert d.c.stick.rest is None and d.c.keys == []      # never latched, never walked
+    d.frame(left=walk_hand(), face=FACE, n=10)            # hold still at the rest place
+    assert d.c.stick.rest is not None and d.c.keys == []
+    d.frame(left=walk_hand(0, -0.5), face=FACE, n=3)      # and now walking works
+    assert sorted(d.c.keys) == ["w"]
 
 
 def test_rest_place_survives_pose_changes_and_short_loss():

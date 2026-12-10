@@ -50,7 +50,8 @@ from .head import HeadTracker
 PALM = (0, 5, 9, 13, 17)          # wrist + knuckles: steadier than any fingertip
 WALK_ACTIONS = ("walk", "sprint", "sneak")
 REST_FRAMES = 8                   # frames averaged to learn a rest position
-REST_GIVE_UP = 45                 # frames (~1.5 s) after which the rest so far is used anyway
+REST_GIVE_UP = 45                 # gamepad only: frames after which the rest so far is used
+                                  # anyway (BodyStick has no give-up - see its update)
 REST_SLACK = 0.10                 # face widths: a BodyStick frame this far from the rest
                                   # samples starts the count again (the hand was moving)
 PAD_REST_SLACK = 0.04             # hand sizes: the same for a gamepad thumb
@@ -104,12 +105,11 @@ class BodyStick:
     def __init__(self) -> None:
         self.rest: Point | None = None
         self.samples: list[Point] = []
-        self.seen = 0                           # frames seen while learning the rest place
         self.ref: tuple[float, float, float] | None = None     # nose x, nose y, face width
         self.offset = (0.0, 0.0)
 
     def recalibrate(self) -> None:
-        self.rest, self.samples, self.seen = None, [], 0
+        self.rest, self.samples = None, []
 
     def update(self, p: Sequence[Point] | None, face: Sequence[Point] | None,
                active: bool) -> Point:
@@ -122,14 +122,20 @@ class BodyStick:
         cx, cy = palm_centre(p)
         pos = ((nx - cx) / fw, (cy - ny) / fw)          # unmirrored image: user's right = image left
         if self.rest is None:
-            self.seen += 1
             if self.samples:                            # only steady frames count as the rest
                 mx = median(s[0] for s in self.samples)
                 my = median(s[1] for s in self.samples)
                 if abs(pos[0] - mx) > REST_SLACK or abs(pos[1] - my) > REST_SLACK:
                     self.samples = []
             self.samples.append(pos)
-            if len(self.samples) < REST_FRAMES and self.seen < REST_GIVE_UP:
+            if len(self.samples) < REST_FRAMES:
+                # No give-up here (unlike HeadTracker/PadHand): measured, a hand raised
+                # already sweeping up/down latched its rest mid-sweep from the single
+                # sample the reset had just kept, and every later sweep extreme read as
+                # full forward/back ("walking got worse", play5). A sweep's turning
+                # point holds still for ~3 frames - never REST_FRAMES - so waiting for a
+                # real still stretch is the only safe learn; the status line says
+                # "learning rest place" until then.
                 self.offset = (0.0, 0.0)
                 return self.offset
             self.rest = (median(s[0] for s in self.samples), median(s[1] for s in self.samples))
@@ -165,6 +171,12 @@ LOOK_DRIFT_WARMUP = 30.0   # seconds after calibration during which the neutral 
                        # alone: the first frames are exactly where the neutral came from,
                        # and following them would undo the calibration (measured: a 1 s
                        # turn came out 5% short with no warm-up).
+LOOK_RECENTRE_TAU = 2.0    # seconds for the view to return to exact centre once the head
+                       # itself is back at the neutral. The slack ratchets `held` to a stop
+                       # look_deadzone short of the offset it chased, so without this the
+                       # view parked deadzone/range of a full range off-centre (measured
+                       # play5: 0.03/0.07 = 43% of the up/down range, ~111 px) while the
+                       # head sat at neutral, creeping back only via the 90 s drift.
 
 
 class HeadLook:
@@ -227,6 +239,10 @@ class HeadLook:
                 if abs(step) > LOOK_SLEW:         # ramp, never jump: no whip after a dropout
                     want = self.held[i] + math.copysign(LOOK_SLEW, step)
                 self.held[i] = want
+                if abs(off[i]) <= c.look_deadzone:
+                    # head back at the neutral: pull the parked slack position to centre
+                    # (exponential, so a quick pass through neutral barely moves it)
+                    self.held[i] *= math.exp(-dt / LOOK_RECENTRE_TAU)
         u = self.held[0] / c.look_range
         v = self.held[1] / c.look_range_y * (-1 if c.look_invert_y else 1)
         self.value = (u, v)

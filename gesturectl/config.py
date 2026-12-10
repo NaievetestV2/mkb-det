@@ -55,14 +55,19 @@ class Config:
     # a deliberate turn of ~38 deg reaches full speed, and jitter of a face at 1-2 m is ignored.
     look_follow: float = 260.0   # mouse pixels the view moves for a head turn of look_range
     look_range: float = 0.28     # left/right head turn (face widths, ~21 deg) where following ends
-    look_range_y: float = 0.07   # up/down nod (face widths, ~15 deg) where following ends;
-                                 # small because the pitch signal saturates near the limits of
-                                 # a head nod (measured: ordinary nods only reach ~0.10 fw)
+    look_range_y: float = 0.10   # up/down nod (face widths, ~22 deg) where following ends;
+                                 # the pitch signal saturates near the limits of a head nod
+                                 # (measured: ordinary nods reach ~0.10 fw, a glance down at
+                                 # the keyboard ~0.14-0.21), so this stays wide enough that
+                                 # a glance does not start a continuous dive
     look_edge: float = 0.8       # extra turn past the range (share of it) that gives full speed
-    look_speed: float = 800.0    # mouse pixels per second of continuous turning at full
-                                 # speed; matched to a real head turn's follow speed
-                                 # (measured p90 = 988 px/s), so full turns do not crawl
-    look_curve: float = 1.0      # >1 = slower start of the continuous turning
+    look_speed: float = 350.0    # mouse pixels per second of continuous turning at full
+                                 # speed. 800 (matched to the transient follow speed of a
+                                 # quick head turn) made sustained spins violent once the
+                                 # face stopped being lost mid-turn (play5, user report)
+    look_curve: float = 2.0      # >1 = slower start of the continuous turning: squared, a
+                                 # glance just past the edge creeps (~5 px/s measured reach)
+                                 # instead of jumping to hundreds of px/s
     look_deadzone: float = 0.03   # slack: head jitter smaller than this (face widths, ~2.5 deg)
                                   # is ignored; measured face jitter while sitting still is
                                   # about +-0.025 fw, so less than this makes the view chatter

@@ -64,8 +64,12 @@ Game/gamepad modes are **post-report extensions** (the written report covers han
 3. **Calibration learns only from still frames.** `HeadTracker`, `BodyStick` (walk) and `PadHand`
    (gamepad rest) take a median of N frames and **restart the count when a frame is far from the
    ones collected** (a neutral/rest caught mid-motion makes the view drift or the stick read a
-   constant offset for the whole session), with a give-up cap so calibration can never stick.
-   `F9`/`recalibrate()` resets all of them.
+   constant offset for the whole session), with a give-up cap so calibration can never stick —
+   **except `BodyStick`, which has no give-up**: a hand raised already sweeping up/down latched
+   its rest mid-sweep at the cap (play5 measured: 1-frame sample, keys flipped W/S), and a
+   sweep's turning point never holds still for `REST_FRAMES`, so the walk rest is learnt only
+   from a full still stretch (status shows "learning rest place" meanwhile; the README startup
+   flow is to place the left hand at rest and hold still). `F9`/`recalibrate()` resets all of them.
 4. **OneEuro timestamps must strictly increase.** If `t` goes backwards the filter freezes and
    `update()` keeps returning the previous value — tests must thread the returned `t` along.
 5. **Look motion is continuous, not per-frame jumps:** `HeadLook.update` returns follow distance
@@ -140,18 +144,22 @@ same for any recording, minus the gate emulation):
 
 - After the 10 s startup countdown + recalibrate the view **is** exactly centered
   (`look x +0.00 y −0.05`) and stays there while the head is steady — startup is fine.
-- **Slack-park bias (known, deferred by the user):** `HeadLook.held` ratchets to a stop
+- **Slack-park bias (fixed after play5):** `HeadLook.held` ratchets to a stop
   `look_deadzone` (0.03 fw) short of the offset it was chasing, so after any
-  look-down/up or turn-and-back cycle the view parks up to 0.03 fw off-center.
-  Vertically that is `0.03/0.07 × 260 ≈ 111 px` below center — 43% of the whole
-  up/down range — while the head is at neutral; it only creeps back via
-  `LOOK_DRIFT_TAU` (90 s, suppressed during the 30 s warm-up). Status shows it as
-  `look y −0.40` at rest. Offered fix (a gentle recentre pull while the head sits
-  inside the slack) was declined for now — user asked only for camera recentering.
-- **Glance slam:** full-speed continuous turning starts at
+  look-down/up or turn-and-back cycle the view parked up to 0.03 fw off-center.
+  Vertically that was `0.03/0.07 × 260 ≈ 111 px` below center — 43% of the whole
+  up/down range — while the head was at neutral, creeping back only via
+  `LOOK_DRIFT_TAU` (90 s, suppressed during the 30 s warm-up). Now, while the head
+  itself sits at the neutral (`|off| <= look_deadzone`), `held` decays exponentially
+  to exact centre (`LOOK_RECENTRE_TAU` 2 s); decay targets 0, not `off`, so pure
+  jitter at neutral still moves nothing.
+- **Glance slam (calmed after play5):** full-speed continuous turning started at
   `deadzone + look_edge·look_range` = 0.086 fw, but a casual look down at the keyboard
-  reads 0.14–0.21 fw → every glance dives the view at `look_speed`.
-  `look_range_y = 0.07` is the tight knob if this ever needs calming.
+  reads 0.14–0.21 fw → every glance dived the view at `look_speed` (800, matched to the
+  *transient* follow speed of a quick turn — the wrong number for a sustained spin).
+  Now `look_speed` 350, `look_range_y` 0.10 (~22°) and `look_curve` 2.0 (squared: just
+  past the edge creeps at ~5 px/s, full speed needs a deliberate ~39°). Replay of play5
+  with the new numbers: frames with |v| > 1 fell 106 → 15, max |vy| 800 → 340.
 - **Recentering the game camera at launch is impossible from outside the game**: we
   only send mouse deltas and cannot read the camera's pitch. Only an in-game mod
   (client-side "level view" keybind) or a cheats-on `/tp` can do it; the user accepted
@@ -159,6 +167,27 @@ same for any recording, minus the gate emulation):
 - Run-level face presence is misleading: play4 read 69% faceless, but that is the
   food break — 92.8% face in the first 10 min, 0% while away (min 10→70), 85–93%
   after. Use per-slice or yaw-conditioned stats, not whole-run aggregates.
+
+### play5 (lit face): lighting confirmed, two regressions traced
+
+- **Face loss gone live:** with a lamp in front of the face, play5 (68 s) read 100%
+  face presence, zero loss runs — vs play4's first 68 s at 95.2% with 13 loss runs,
+  all at big yaw. The backlighting root cause above is confirmed fixed by lighting,
+  not by any code change.
+- **"Walking got worse" = `BodyStick` give-up latch (fixed):** no hand was in frame
+  for the first ~44 s; the left hand then entered already sweeping up/down (amplitude
+  ±1.6 fw). Samples reset every frame, so at the 45-frame give-up the rest latched
+  onto the single sample just kept — mid-sweep, y ≈ 0 — and every later sweep extreme
+  read as full W/S (DOWN s at offset y +0.79, UP 0.3 s later at −0.05, …). The longest
+  still stretch before the cap was the sweep's top turning point (6 frames, y −1.28),
+  so even a HeadTracker-style best-stretch give-up would latch an extreme. Fixed by
+  dropping the give-up for `BodyStick` (invariant 3): rest only from `REST_FRAMES`
+  still frames; replay of play5 now emits no walk keys during the sweep.
+- **"Spinning more crazy" = the fb6173a retune (calmed):** `look_speed` 350→800
+  (matched to transient follow speed, wrong for sustained spin), `look_range_y`
+  0.12→0.07, plus losses no longer freeze the view mid-turn now that the face stays
+  lit. Vertical did most of it (play5 replay: |v| > 1 on 106/683 frames, vy = 800).
+  Retuned back (350 / 0.10 / curve 2.0) — see the glance-slam bullet above.
 
 ### Diagnostics toolkit
 
@@ -181,6 +210,10 @@ same for any recording, minus the gate emulation):
   comes back` / `look x … y … (+-1 = edge, turns past it)`.
 - `HeadLook` freeze-then-reanchor across face gaps (`LOOK_FACE_GAP`), posture-drift
   neutral (`_drift`) and slew-limited `held` (`LOOK_SLEW`) — see their docstrings.
+- Post-play5: recentre pull (`LOOK_RECENTRE_TAU`), look retune (speed 350, range_y
+  0.10, curve 2.0) and the `BodyStick` no-give-up latch fix above. Tests:
+  `test_view_recentres_when_the_head_comes_back_to_neutral`,
+  `test_walk_rest_is_not_latched_from_a_moving_hand`.
 
 ## Pending (from DEVELOPMENT_LOG.md "สิ่งที่ยังเหลือ")
 
