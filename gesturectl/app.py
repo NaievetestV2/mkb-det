@@ -71,6 +71,7 @@ class App:
         self._running = False
         self.frames = 0
         self.recal_at: float | None = None     # countdown deadline; None = no countdown pending
+        self._focus_warned_at = 0.0            # last focus warning (throttle, monotonic)
         self.hotkeys = None
         if global_hotkeys:
             from .hotkeys import GlobalHotkeys
@@ -140,6 +141,15 @@ class App:
         line = self._countdown_line(t)           # countdown tick: fires pipeline.recalibrate at 0
         result = self.pipeline.process(frame, t)
         self.frames += 1
+        if (self.pipeline.mode == "game" and getattr(self.pipeline.control, "keys", None)
+                and self.root.focus_get() is not None):
+            # Walk keys go to the FOCUSED window (XTest): with this preview focused they
+            # iterate in our own window and the game never moves, while the status line
+            # happily shows HELD (play13). Warn instead of letting it look broken.
+            now = time.monotonic()
+            if now - self._focus_warned_at > 10.0:
+                self._focus_warned_at = now
+                self.log("walking keys held but THIS window has focus - click the game window!")
         if self.preview:
             status = ([line] if line else []) + result.status
             view = overlay.draw(frame, result.points, status, self.pipeline.paused,

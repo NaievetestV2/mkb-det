@@ -178,6 +178,11 @@ LOOK_SLEW_RATE = 1.5   # face widths per second the (slew-limited) yaw deflectio
 LOOK_PITCH_SLEW_RATE = 0.8   # pitch deflection slew (fw/s): slower than yaw because the
                        # pitch measure whips at extreme poses (play9: raw pitch swung
                        # 0.25->0.53 fw in 0.6 s at yaw ~-1.1) and a nod never needs faster.
+LOOK_RATE_RAMP_TAU = 0.45   # seconds for the yaw RATE to ramp up toward its target while a
+                       # lean is held (release is instant). Tracky Mouse's joystick mode
+                       # ramps speed over 2.5 s of held deflection; eViacam low-passes velocity
+                       # at the output stage. The instant proportional rate (even slew-limited
+                       # deflection) stepped at 10 fps and read as warping (play13).
 LOOK_YAW_VALID = 0.85  # fw from the calibration heading beyond which landmark yaw/pitch
                        # stop being trustworthy (near-profile faces: play9 raw pitch whipped
                        # 0.28 fw in half a second there). Past it the view freezes like a
@@ -235,6 +240,7 @@ class HeadLook:
         self.defl: list[float] | None = None      # slew-limited stick deflection (fw)
         self._chasing = False                     # yaw recentre latch (see _recenter)
         self.pitch_pos = 0.0                      # pitch follow travel emitted so far (px)
+        self._vx_smooth = 0.0                     # ramped yaw rate (px/s, see LOOK_RATE_RAMP_TAU)
         self._yaw_zero: float | None = None       # calibrated heading (valid-range origin)
         self.value = (0.0, 0.0)                   # deflection in ranges: +-1 = full rate
         self.lost_at: float | None = None         # when the face last disappeared
@@ -250,6 +256,7 @@ class HeadLook:
         self.defl, self.lost_at, self._last_t = None, None, None
         self._chasing = False
         self.pitch_pos = 0.0
+        self._vx_smooth = 0.0
         self._yaw_zero = None
         self._neutral_at = None
 
@@ -298,13 +305,28 @@ class HeadLook:
             self.defl = list(off)
             self._set_value()
             self.pitch_pos = self._pitch_target()
+            self._vx_smooth = 0.0
             return 0.0, 0.0, 0.0, 0.0
         for i in (0, 1):
             reach = (LOOK_SLEW_RATE if i == 0 else LOOK_PITCH_SLEW_RATE) * dt
             step = off[i] - self.defl[i]
             self.defl[i] += max(-reach, min(reach, step))
         self._set_value()
-        return 0.0, self._pitch_dy(), self._rate(0), 0.0
+        return 0.0, self._pitch_dy(), self._ramped_rate(dt), 0.0
+
+    def _ramped_rate(self, dt: float) -> float:
+        """Yaw rate with an attack ramp: while the lean grows or holds, the emitted rate
+        approaches its target exponentially (tau LOOK_RATE_RAMP_TAU); easing the head back
+        releases instantly, like Tracky Mouse's joystick sector ramp resetting. Stops the
+        10 fps rate steps that read as warping, and softens overshoot on quick leans."""
+        target = self._rate(0)
+        cur = self._vx_smooth
+        if abs(target) >= abs(cur) and (target == 0 or cur == 0 or target * cur > 0):
+            cur += (target - cur) * (1.0 - math.exp(-dt / LOOK_RATE_RAMP_TAU))
+        else:
+            cur = target
+        self._vx_smooth = cur
+        return cur
 
     def _set_value(self) -> None:
         c = self.cfg

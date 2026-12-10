@@ -175,11 +175,28 @@ def test_view_turns_only_past_the_deadband_and_stops_at_centre():
     cfg = Config()
     look, t = calibrated(cfg)
     turn = cfg.look_deadzone + 0.5 * (cfg.look_range - cfg.look_deadzone)   # half deflection
-    *_, v_last, t = follow(look, synth.face(nose=(-turn * FW, 0)), t0=t)     # user turns right
+    *_, v_last, t = follow(look, synth.face(nose=(-turn * FW, 0)), frames=int(2 / DT), t0=t)     # user turns right (ramp settled)
     expect = cfg.look_speed * (0.5 ** cfg.look_curve)
     assert v_last[0] == pytest.approx(expect, rel=0.05) and v_last[1] == 0
     _, _, v_last, t = follow(look, synth.face(), t0=t)                        # head back to centre
     assert v_last == (0.0, 0.0)                                               # turn stopped, no drift home
+
+
+def test_yaw_rate_ramps_up_while_held_and_releases_cleanly():
+    """Tracky Mouse's joystick ramp (and eViacam's velocity low-pass): a held lean's rate
+    eases up over ~1 s instead of stepping at the 10 fps frame rate (play13 warping), and
+    stops cleanly when the head comes back inside the deadband - no decay tail."""
+    look, t = calibrated()
+    rates = []
+    for _ in range(30):
+        *_, vx, vy = look.update(synth.face(nose=(-0.5 * FW, 0)), t)
+        rates.append(vx)
+        t += DT
+    assert rates[-1] > rates[10] > rates[2] >= 0          # still ramping while held
+    for _ in range(20):
+        *_, vx, vy = look.update(synth.face(), t)
+        t += DT
+    assert vx == 0.0                                      # released, no tail
 
 
 def test_small_turns_inside_the_deadband_do_not_move():
@@ -206,7 +223,7 @@ def test_nodding_pitches_the_view_and_stays_there():
 def test_full_deflection_gives_full_rate_at_the_wide_edge():
     cfg = Config()
     look, t = calibrated(cfg)
-    dx, dy, (vx, vy), _ = follow(look, synth.face(nose=(-0.85 * FW, 0)), t0=t)
+    dx, dy, (vx, vy), _ = follow(look, synth.face(nose=(-0.85 * FW, 0)), frames=int(3 / DT), t0=t)
     assert (dx, dy) == (0.0, 0.0)                                    # pure rate, no follow jumps
     assert vx == pytest.approx(cfg.look_speed, rel=0.05) and vy == 0           # at the wide edge: full rate
     # held there for 10 s more: by default the chase is retired (look_recenter past the
@@ -610,9 +627,9 @@ def looks(d):
 def test_game_sends_look_every_frame_pure_rate():
     cfg = Config()
     d = game().frame(face=synth.face(), n=25)                   # calibration
-    d.clear().frame(face=synth.face(nose=(-100, 0)), n=30)      # 1 s, head leaned far right
+    d.clear().frame(face=synth.face(nose=(-100, 0)), n=int(3 / DT))      # 3 s (rate ramp settled), head leaned far right
     v = looks(d)
-    assert len(v) == 30                                         # one every frame
+    assert len(v) == int(3 / DT)                                         # one every frame
     assert all(x.dx == 0 and x.dy == 0 for x in v)              # pure rate: no follow jumps
     assert v[-1].vx == pytest.approx(cfg.look_speed, rel=0.05) and v[-1].vy == 0
     assert not any(isinstance(c, MoveBy) for c in d.out)        # no per-frame jumps

@@ -348,6 +348,33 @@ continuous" (the widest grid was "better but still not working due to the aforem
   (`look_range_y` 0.45->0.30, deadband_y 0.06->0.04; play12 pitch_pos only reached
   -17..+21 px on the wide pitch grid - too weak to notice).
 
+### play13: deep research (user-asleep autonomous session)
+
+User verdict: walking keys show HELD (W/A/S/D) but the character doesn't move; head movement
+"warping around instead of rotating smoothly". They demanded deep research into comparable
+projects before more assumptions, and authorized live mouse/key experiments. Findings:
+
+- **Walking keys were never broken in logic**: play13 replay shows sustained holds
+  (W 2.3-3.5 s, S 8.1 s) and the rest learnt at t=22 s. Live experiment (pynput, same backend
+  path, Minecraft focused+pointer-locked, screenshot diff): W-only 1.5 s -> diff 105 (huge,
+  character definitely walked), mouse-only 120 px -> diff 20. Delivery works when the game
+  window has focus. XTest key/motion events go to the focused window; with our Tk preview
+  focused they iterate in our own window while status still shows HELD - and singleplayer
+  design pauses when unfocused. Fix: `App` now warns (throttled log) when walk keys are held
+  while our window has focus: "click the game window!"; README startup says the same.
+- **Warping = rate stepping at 10 fps.** Tracky Mouse (1j01/tracky-mouse, MediaPipe-based):
+  joystick mode ramps speed over **2.5 s of held deflection** (`pow(time/2500, 1.2)` ×
+  `pow(distanceFactor, 1.0)`), deadzone = 30% of max magnitude, vector clamped to a circle
+  (`joystickMaxMagnitude` 0.2) to stop angle jitter at extremes; head-tilt OneEuro at
+  freq 60, mincutoff 0.01, beta 5.0. eViacam (`wxutil/mousecontrol.cpp`): velocity **low-pass
+  filter** at the output stage + acceleration-by-distance array + sub-pixel delta threshold.
+  PhoenixHeadTracker: gyro Euler degrees -> OpenTrack absolute curves + centre key.
+  Adopted: asymmetric rate ramp in `HeadLook` (`LOOK_RATE_RAMP_TAU` 0.45 s attack, instant
+  release) - brief leans stay gentle, held leans ease up smoothly, easing back stops at once.
+  Play13 replay frame-delta p90 7->5 px/s at higher rates.
+- pynput `mouse.Controller.move(dx,dy)` verified relative (position += delta) - backend
+  semantics were never the warp source.
+
 ### Diagnostics toolkit
 
 - `python main.py game --record FILE` → JSONL landmarks only (t, size, face, hands,
