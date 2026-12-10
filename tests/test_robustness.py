@@ -14,7 +14,7 @@ from conftest import ASSETS, ROOT, needs_assets, needs_models
 from gesturectl.commands import Click, MouseDown, MouseUp, Move
 from gesturectl.config import Config
 from gesturectl.detector import (AirObservation, FaceRegion, HandSides, SearchRegion,
-                                 face_width)
+                                 face_width, pick_face)
 from gesturectl.hand_pose import PoseTracker
 from gesturectl.head import HeadMouse, head_angles
 from gesturectl.recording import Recorder, read
@@ -224,6 +224,18 @@ def test_face_search_stays_two_frames_after_moving():
     assert r.box == moved                                      # MediaPipe gets time to re-detect
     r.update(None, (1280, 720))
     assert r.box != moved
+
+
+def test_the_biggest_face_in_frame_is_the_one_tracked():
+    """A second person in the room must not steal the tracking: the user sits closest,
+    so their face is the biggest (MediaPipe's own pick flickered frame by frame and the
+    view jumped between the two head angles)."""
+    user = scaled_face(1.0, dx=-150)                    # close to the camera
+    someone_else = scaled_face(0.2, dx=200)             # further away
+    assert pick_face([someone_else, user]) is user
+    assert pick_face([user, someone_else]) is user
+    assert pick_face([someone_else]) is someone_else
+    assert pick_face([]) is None
 
 
 @needs_models

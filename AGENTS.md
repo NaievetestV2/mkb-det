@@ -86,7 +86,7 @@ Game/gamepad modes are **post-report extensions** (the written report covers han
 10. **F8/F9 must keep working while the game has focus** — they arrive via the `hotkeys.py`
     subprocess queue (`GlobalHotkeys.drain()` in `app.handle_hotkeys`), never via Tk bindings.
 
-## Fixes made this session (first real use)
+## Fixes made in the first real-use session
 
 1. **Game head-look spun constantly** ("rotates everywhere all the time"): gain cut ~4× and
    slack 3× — `look_follow` 600→260, `look_range` 0.16→0.28 (~21°), `look_range_y` 0.06→0.12,
@@ -100,7 +100,94 @@ Game/gamepad modes are **post-report extensions** (the written report covers han
    shows raw thumb position per hand (`thumb x,y`) so you can see whether the thumb is tracked.
 3. **x11_typer keymap leak** (above, invariant 6).
 
+> The look numbers in fix 1 were retuned again later — the current set lives in
+> `config.py` and in the findings section below; trust neither this list nor old
+> screenshots over `config.py`.
+
+## Findings — measured this session (head-look v2 + face loss)
+
+### Face loss: the face is backlit, not cropped (root cause)
+
+Symptom: "turning right often makes the detection disappear, turning left is safe".
+Established by replaying real recorded frames through MediaPipe offline
+(IMAGE mode, `tools/diag_look.py`'s detector path + frame dumps in `/tmp/opencode/diag_snap/`):
+
+- Offline IMAGE-mode detection **reproduces the live failures frame-for-frame** →
+  it is frame content, not VIDEO-mode tracking and not our code.
+- **The face is crushed to near-black**: face-box luminance 6–16/255, skin pixels
+  10–30, while the background around the head reads 53–91 and a bright band behind/above
+  the head 138–255 (strong backlight; frame median 17). The detector sits at its margin.
+- Lowering `min_face_detection/presence_confidence` to 0.1–0.2 recovers *some* frames
+  but never the extreme-yaw ones (they fail even at 0.01) → thresholds are not the fix.
+- Mirroring the frame flips which failures recover → the left/right asymmetry is
+  **which cheek is lit**, not anatomy or handedness. The losing side flips between
+  sessions (play sessions lost the right more, diag3 the left) with the lighting.
+- Losses happen at yaw rate ≈ 0 (not motion blur); face width at loss 130–188 px.
+  Live confirmation: play4's hard right turn (yaw +0.6…+1.07) went `FACE LOST` mid-turn.
+- **`FaceRegion`/`SearchRegion` are ruled out**: at this face size the ROI box is
+  `None` (full frame). A loss is `FaceLandmarker` returning zero faces.
+- Practical fix = **light the face** (a lamp or screen glow in front of the user).
+  Do not "fix" it by dropping confidence to 0.01 (buys a few frames, not the big
+  turns) and do not retune `look_*` for it — Minecraft's own sensitivity slider is the
+  output knob. `v4l2-ctl` is not installed here, so camera exposure cannot be
+  inspected or adjusted from the CLI.
+
+### Startup: what "start centered looking forward" does today
+
+Verified by replaying a `--record` session through the real `GameControl`
+(`recording.read` + emulated startup gate/`recalibrate()`; `tools/replay.py` does the
+same for any recording, minus the gate emulation):
+
+- After the 10 s startup countdown + recalibrate the view **is** exactly centered
+  (`look x +0.00 y −0.05`) and stays there while the head is steady — startup is fine.
+- **Slack-park bias (known, deferred by the user):** `HeadLook.held` ratchets to a stop
+  `look_deadzone` (0.03 fw) short of the offset it was chasing, so after any
+  look-down/up or turn-and-back cycle the view parks up to 0.03 fw off-center.
+  Vertically that is `0.03/0.07 × 260 ≈ 111 px` below center — 43% of the whole
+  up/down range — while the head is at neutral; it only creeps back via
+  `LOOK_DRIFT_TAU` (90 s, suppressed during the 30 s warm-up). Status shows it as
+  `look y −0.40` at rest. Offered fix (a gentle recentre pull while the head sits
+  inside the slack) was declined for now — user asked only for camera recentering.
+- **Glance slam:** full-speed continuous turning starts at
+  `deadzone + look_edge·look_range` = 0.086 fw, but a casual look down at the keyboard
+  reads 0.14–0.21 fw → every glance dives the view at `look_speed`.
+  `look_range_y = 0.07` is the tight knob if this ever needs calming.
+- **Recentering the game camera at launch is impossible from outside the game**: we
+  only send mouse deltas and cannot read the camera's pitch. Only an in-game mod
+  (client-side "level view" keybind) or a cheats-on `/tp` can do it; the user accepted
+  dropping the request.
+- Run-level face presence is misleading: play4 read 69% faceless, but that is the
+  food break — 92.8% face in the first 10 min, 0% while away (min 10→70), 85–93%
+  after. Use per-slice or yaw-conditioned stats, not whole-run aggregates.
+
+### Diagnostics toolkit
+
+- `python main.py game --record FILE` → JSONL landmarks only (t, size, face, hands,
+  world); replay any recording with `tools/replay.py FILE --mode game [--status]`.
+- `tools/diag_look.py` — live 90 s protocol (calibrate / still / turn / still) → CSV of
+  raw angles, slack-held position, range units and emitted motion; its offline
+  IMAGE-mode path is also how the threshold and mirror sweeps were run on dumped frames.
+- `/tmp/opencode/diag_snap/` (real frames) and `look_diag*.csv` (per-frame yaw/loss)
+  are ephemeral artifacts of the root-cause work. Still missing: a loss-time pixel
+  dump (env flag) so the backlighting never has to be re-derived.
+
+### Code changes that came out of it
+
+- `Pipeline(startup_countdown=…)` + `startup_left()`/`_gated()`: no frames reach the
+  controller (and no neutral is learnt) until the countdown ends; `App` shows the
+  countdown line and fires `recalibrate()` at 0. Why: a neutral caught while the user
+  is still settling makes the view drift or spin for ever.
+- Status is tri-state: `CALIBRATING - …` / `FACE LOST - view frozen until the face
+  comes back` / `look x … y … (+-1 = edge, turns past it)`.
+- `HeadLook` freeze-then-reanchor across face gaps (`LOOK_FACE_GAP`), posture-drift
+  neutral (`_drift`) and slew-limited `held` (`LOOK_SLEW`) — see their docstrings.
+
 ## Pending (from DEVELOPMENT_LOG.md "สิ่งที่ยังเหลือ")
+
+User-requested feature queue (in rough priority): inventory/GUI navigation in game mode;
+hotbar hold-to-repeat; PvP + casual control profiles; gesture threshold tuning. The
+**chat keyboard overlay over the game window** (TV-remote grid) was deferred by the user
+("we can do that later") — do not start it without asking.
 
 Real-machine work: Windows/macOS testing; user trials for report tables 11–16; L1/L2 threshold
 decisions; air-mode left/right + handwriting accuracy on a real camera; game/gamepad against

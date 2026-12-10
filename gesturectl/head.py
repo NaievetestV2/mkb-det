@@ -59,13 +59,19 @@ class HeadTracker:
     bad frame cannot spoil it; a frame far from the rest (the user was turning their
     head while the program started) starts the count again, because a neutral taken
     during a turn makes the view drift or spin for ever. After CALIBRATION_GIVE_UP
-    frames whatever was collected is used, so calibration can never get stuck.
+    frames the longest stretch collected is used, so calibration can never get stuck
+    (and never latches onto the single frame it happened to stop on).
     recalibrate() starts again.
     """
 
-    def __init__(self, min_cutoff: float = 1.5, beta: float = 0.5):
+    def __init__(self, min_cutoff: float = 1.0, beta: float = 0.1):
+        # beta 0.5 (the old value) opened the filter up exactly while the head was
+        # moving, and muscle tremor while moving measured 10x the rest jitter
+        # (sigma 0.11 vs 0.009 fw per frame): the view whipped in alternating steps.
+        # beta 0.1 keeps smoothing through motion; deliberate turns still track.
         self.fy, self.fp = OneEuro(min_cutoff, beta), OneEuro(min_cutoff, beta)
         self.samples: list[tuple[float, float]] = []
+        self.best: list[tuple[float, float]] = []     # longest stretch of still frames so far
         self.seen = 0                          # frames seen while calibrating
         self.neutral: tuple[float, float] | None = None
         self.value = (0.0, 0.0)
@@ -75,7 +81,7 @@ class HeadTracker:
         return self.neutral is None
 
     def recalibrate(self) -> None:
-        self.samples, self.seen, self.neutral = [], 0, None
+        self.samples, self.best, self.seen, self.neutral = [], [], 0, None
         self.fy.reset()
         self.fp.reset()
 
@@ -93,11 +99,18 @@ class HeadTracker:
                 my = median(s[0] for s in self.samples)
                 mp = median(s[1] for s in self.samples)
                 if abs(yaw - my) > CALIBRATION_SLACK or abs(pitch - mp) > CALIBRATION_SLACK:
+                    if len(self.samples) > len(self.best):
+                        self.best = self.samples     # remember the best stretch for the give-up
                     self.samples = []          # the head moved: still frames start again
             self.samples.append((yaw, pitch))
             if len(self.samples) < CALIBRATION_FRAMES and self.seen < CALIBRATION_GIVE_UP:
                 return None
-            self.neutral = (median(s[0] for s in self.samples), median(s[1] for s in self.samples))
+            # 20 still frames, or the give-up: take the LONGEST stretch collected. The
+            # give-up used to take whatever the last (often single-frame) run held, so
+            # one flicker at that instant became the neutral and the view sat offset
+            # for the whole session (measured: neutral 11 degrees off straight ahead).
+            pool = self.samples if len(self.samples) >= len(self.best) else self.best
+            self.neutral = (median(s[0] for s in pool), median(s[1] for s in pool))
         self.value = (yaw - self.neutral[0], pitch - self.neutral[1])
         return self.value
 

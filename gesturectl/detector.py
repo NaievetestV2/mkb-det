@@ -50,8 +50,11 @@ class LandmarkDetector:
             self._task = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
                 base_options=base, running_mode=vision.RunningMode.VIDEO, num_hands=1))
         else:
+            # num_faces > 1: with a single face MediaPipe returns whichever face it
+            # likes most THIS frame, which flickers when a second person is in the
+            # room; pick_face() below then always keeps the user's (the biggest one).
             self._task = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
-                base_options=base, running_mode=vision.RunningMode.VIDEO, num_faces=1))
+                base_options=base, running_mode=vision.RunningMode.VIDEO, num_faces=3))
         self._last_ms = -1
 
     def _timestamp_ms(self, t: float) -> int:
@@ -66,10 +69,11 @@ class LandmarkDetector:
         image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB,
                                data=cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB))
         result = self._task.detect_for_video(image, self._timestamp_ms(t))
-        found = result.hand_landmarks if self.mode == "hand" else result.face_landmarks
-        if not found:
-            return None
-        return [(lm.x * w, lm.y * h) for lm in found[0]]
+        if self.mode == "hand":
+            if not result.hand_landmarks:
+                return None
+            return [(lm.x * w, lm.y * h) for lm in result.hand_landmarks[0]]
+        return pick_face([[(lm.x * w, lm.y * h) for lm in f] for f in result.face_landmarks])
 
     def close(self) -> None:
         if self._task is not None:
@@ -109,6 +113,13 @@ def _centre(pts: Sequence[Point]) -> Point:
 def face_width(face: Sequence[Point]) -> float:
     a, b = face[FACE_LEFT_EDGE], face[FACE_RIGHT_EDGE]
     return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def pick_face(faces: Sequence[Sequence[Point]]) -> list[Point] | None:
+    """The face to track when several are in frame: the biggest, because the user
+    sits closest to the camera. MediaPipe's own choice with num_faces=1 switched
+    between people frame by frame, and the view jumped between their head angles."""
+    return max(faces, key=face_width) if faces else None
 
 
 def assign_hands(found: Sequence[tuple[str, Sequence[Point]]], swap: bool = False
@@ -319,7 +330,7 @@ class AirDetector:
         try:
             self._face = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
                 base_options=BaseOptions(model_asset_path=str(model_path("face", models_dir))),
-                running_mode=vision.RunningMode.VIDEO, num_faces=1))
+                running_mode=vision.RunningMode.VIDEO, num_faces=3))   # pick_face() keeps the user's
         except Exception:
             self._hands.close()
             raise
@@ -338,8 +349,8 @@ class AirDetector:
         fsub = rgb if fbox is None else np.ascontiguousarray(rgb[fy0:fy1, fx0:fx1])
         face_res = self._face.detect_for_video(
             self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=fsub), ms)
-        face = ([(fx0 + lm.x * (fx1 - fx0), fy0 + lm.y * (fy1 - fy0))
-                 for lm in face_res.face_landmarks[0]] if face_res.face_landmarks else None)
+        face = pick_face([[(fx0 + lm.x * (fx1 - fx0), fy0 + lm.y * (fy1 - fy0))
+                           for lm in f] for f in face_res.face_landmarks])
         if self.face_region:
             self.face_region.update(face, (w, h))
         box = self.region.update(face, (w, h)) if self.region else None

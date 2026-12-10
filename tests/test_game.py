@@ -16,7 +16,7 @@ from gesturectl.commands import (KeyDown, KeyUp, LookVelocity, MouseDown, MouseU
 from gesturectl.config import Config
 from gesturectl.detector import AirObservation
 from gesturectl.game_control import (HeadLook, GameControl, GamepadControl, PoseAction,
-                                     stick_vector)
+                                     LOOK_FACE_GAP, stick_vector)
 from gesturectl.gamepad import NEUTRAL, PadState, RecordingGamepad
 from gesturectl.hotkeys import GlobalHotkeys
 from gesturectl.output import Executor, MotionPump, RecordingBackend
@@ -180,7 +180,7 @@ def test_view_follows_the_head_and_comes_back_like_face_mode():
 def test_small_turns_move_the_view_no_dead_zone():
     look, t = calibrated()
     dx, *_ = follow(look, synth.face(nose=(-0.06 * FW, 0)), t0=t)   # ~4.5 degrees
-    assert dx > 40
+    assert dx > 20                              # small turns still move the view (dead zone 0.03)
 
 
 def test_nodding_has_its_own_range():
@@ -226,7 +226,40 @@ def test_losing_the_face_does_not_jump_the_view():
     look, t = calibrated()
     _, _, _, t = follow(look, None, frames=5, t0=t)
     dx, dy, v, _ = follow(look, synth.face(nose=(-0.1 * FW, 0)), t0=t)   # back, head turned
-    assert (dx, dy, v) == (0.0, 0.0, (0.0, 0.0))
+    # no whip: the slew glides the view to the new head position over the first frames
+    # (~18 px measured) instead of lurching 250 px in one frame
+    assert abs(dx) < 30 and dy == 0 and v == (0.0, 0.0)
+
+
+def test_a_brief_dropout_keeps_the_head_position():
+    """The camera loses the face for a frame now and then (measured: every other frame
+    in one run). Forgetting the head position on EVERY missing frame restarted the
+    dead zone from raw values each time, so jitter drove the view while sitting still
+    (user report: "rotates all around when I'm not moving")."""
+    look, t = calibrated()
+    *_, t = follow(look, synth.face(nose=(-0.1 * FW, 0)), t0=t)
+    held, value = list(look.held), look.value
+    dx, dy, vx, vy = look.update(None, t)
+    assert (dx, dy, vx, vy) == (0.0, 0.0, 0.0, 0.0)   # the view stops without a face
+    assert look.held == held and look.value == value   # but the head position is kept
+    dx, dy, vx, vy = look.update(synth.face(nose=(-0.1 * FW, 0)), t + DT)
+    assert (dx, dy, vx, vy) == (0.0, 0.0, 0.0, 0.0)    # coming back does not jump
+    # slack survived: held tracked from the old position, not re-anchored to the raw
+    # value (which is what forgetting did: off here, dead zone or not)
+    assert look.held[0] == pytest.approx(held[0], abs=0.001)
+
+
+def test_a_face_gone_for_good_is_forgotten():
+    """After LOOK_FACE_GAP without a face the position is dropped, so someone who looks
+    away and comes back differently does not fling the view (the original no-jump rule)."""
+    look, t = calibrated()
+    *_, t = follow(look, synth.face(nose=(-0.1 * FW, 0)), t0=t)
+    for _ in range(int(LOOK_FACE_GAP / DT) + 2):
+        look.update(None, t)
+        t += DT
+    assert look.held is None                          # gone for good
+    dx, dy, vx, vy = look.update(synth.face(nose=(-0.2 * FW, 0)), t)
+    assert (dx, dy, vx, vy) == (0.0, 0.0, 0.0, 0.0)    # back elsewhere: still no jump
 
 
 def test_invert_y_and_recalibrate():
@@ -257,6 +290,66 @@ def test_calibration_never_gets_stuck_when_the_head_keeps_moving():
         look.update(synth.face(nose=(-60 if i % 2 else 60, 0)), t)
         t += DT
     assert not look.calibrating                     # a neutral is used anyway, never stuck
+
+
+def test_calibration_give_up_uses_the_longest_still_stretch():
+    """With a second person in the room the head angle flickered every frame, so no run
+    ever reached 20 still frames and the give-up latched onto the single frame it stopped
+    on: the neutral came out 11 degrees off and the view sat offset all session
+    (user report: "still rotates all around when I'm not moving")."""
+    look, t = HeadLook(Config()), 0.0
+    for _ in range(19):                             # a steady head, but never 20 in a row
+        look.update(synth.face(nose=(-30, 0)), t)
+        t += DT
+    for i in range(131):                            # then constant flicker up to the give-up
+        look.update(synth.face(nose=(-60 if i % 2 else 60, 0)), t)
+        t += DT
+    assert not look.calibrating
+    for _ in range(28):                             # back to the steady pose; the smoothed
+        look.update(synth.face(nose=(-30, 0)), t)   # signal needs ~20 frames to converge
+        t += DT
+    # the neutral IS that pose: at most the dead zone is left over (0.03/0.28 = 0.107).
+    # A neutral taken from a flicker frame would read 0.65..1.1 here (flicker sat
+    # 0.07 fw from this pose).
+    assert abs(look.value[0]) < 0.15
+
+
+def test_a_posture_that_stays_put_becomes_the_new_neutral():
+    """Sitting still is not still over a session: the head sank ~0.1 face widths over
+    15 minutes of play (measured) - more than the whole up range - so a neutral taken
+    at the start left the view on the ground and "up" unreachable by the end."""
+    cfg = Config()
+    look, t = calibrated(cfg)
+    face = synth.face(nose=(0, 0.05 * FW))             # a little lower than at calibration
+    for _ in range(int(400 / DT)):                     # 400 s of play in that posture
+        look.update(face, t)
+        t += DT
+    assert abs(look.value[1]) < 0.02                   # neutral followed: no slow sink
+
+
+def test_a_turn_held_past_the_edge_keeps_its_neutral():
+    """Holding the head past the edge is how a continuous turn is asked for; if the
+    neutral followed it, the rotation would stop after a few seconds."""
+    cfg = Config()
+    look, t = calibrated(cfg)
+    face = synth.face(nose=(-0.9 * FW, 0))             # past the edge, held still
+    for _ in range(int(60 / DT)):
+        look.update(face, t)
+        t += DT
+    _, _, vx, vy = look.update(face, t)
+    assert vx == pytest.approx(cfg.look_speed) and vy == 0
+
+
+def test_status_says_why_the_view_stopped():
+    """User question: "if turning stops it either means it can't detect the face or the
+    face is not moved yet" - the preview has to tell those apart."""
+    d = game()
+    d.frame(face=FACE, n=30)
+    assert any("look x" in line for line in d.c.status())
+    d.frame(face=None, n=2)
+    assert any("FACE LOST" in line for line in d.c.status())
+    d.c.recalibrate()
+    assert any("CALIBRATING" in line for line in d.c.status())
 
 
 def test_normal_head_turns_do_not_spin():
@@ -693,6 +786,29 @@ def test_pipeline_game_pause_releases_and_recentre():
     assert pipe.control.look.calibrating
     pipe.set_paused(True)
     assert b.calls[-1] == ("mouse_up", "left")
+
+
+def test_startup_countdown_delays_the_first_neutral_and_the_first_click():
+    """The neutral comes from the first still frames, and "still" is not enough: a
+    session whose first frames were taken while the user looked away learned a neutral
+    0.41 face widths off their play pose, and the view was dragged at full speed for
+    82% of the session. The countdown holds everything back until the prompt is read."""
+    import numpy as np
+    b = RecordingBackend()
+    cfg = Config()
+    obs = AirObservation(face=synth.face(), hands={"right": synth.pose("fist")})
+    pipe = Pipeline("game", FakeDetector(obs), Executor(b, (100, 100), cfg), cfg,
+                    startup_countdown=10.0)
+    frame = np.zeros((480, 640, 3), np.uint8)
+    for t in (0.0, 2.0, 5.0, 9.0):
+        pipe.process(frame, t)
+    assert pipe.control.look.calibrating            # no neutral yet
+    assert pipe.startup_left(9.0) == pytest.approx(1.0)
+    assert not any(c[0] == "mouse_down" for c in b.calls)   # hands hidden too
+    for i in range(30):                             # countdown over: now it learns
+        pipe.process(frame, 10.0 + i * DT)
+    assert not pipe.control.look.calibrating
+    assert any(c[0] == "mouse_down" for c in b.calls)
 
 
 def test_pipeline_gamepad_pause_centres_pad():

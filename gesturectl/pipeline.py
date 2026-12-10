@@ -29,6 +29,7 @@ class FrameResult:
 
 MODES = ("hand", "face", "air", "game", "gamepad")
 TWO_HAND_MODES = ("air", "game", "gamepad")      # use detector.AirDetector (hands + face)
+NEUTRAL_MODES = ("face", "air", "game", "gamepad")   # learn a neutral from the first frames
 
 
 def make_controller(mode: str, cfg: Config, **air_options):
@@ -50,11 +51,33 @@ def make_controller(mode: str, cfg: Config, **air_options):
 
 class Pipeline:
     def __init__(self, mode: str, detector: Detector, executor: Executor, cfg: Config,
-                 control=None):
+                 control=None, startup_countdown: float = 0.0):
         self.mode, self.detector, self.executor, self.cfg = mode, detector, executor, cfg
         self.control = control or make_controller(mode, cfg)
         self.paused = False
         self.recorder = None                        # recording.Recorder (--record)
+        self.startup_countdown = startup_countdown
+        self._gated_until: float | None = None      # set on the first frame
+
+    def startup_left(self, t: float) -> float:
+        """Seconds of the startup countdown left (0.0 when it does not apply).
+
+        The neutral is learnt from the first still frames, and "still" is not enough -
+        measured: a session whose first frames were taken while the user looked away
+        learned a neutral 0.41 face widths off their play pose, and the view was then
+        dragged at full speed for 82% of the session. The countdown gives the user time
+        to read the prompt and put their eyes on the game.
+        """
+        if self.mode not in NEUTRAL_MODES or self.startup_countdown <= 0.0:
+            return 0.0                            # hand mode learns no neutral
+        if self._gated_until is None:
+            self._gated_until = t + self.startup_countdown
+        return max(0.0, self._gated_until - t)
+
+    def _gated(self, t: float) -> bool:
+        """True while the startup countdown hides the observation from the controller
+        (hands too, so no stray click or key fires while the user reads the prompt)."""
+        return self.startup_left(t) > 0.0
 
     def set_paused(self, paused: bool) -> None:
         if paused and not self.paused:
@@ -78,7 +101,8 @@ class Pipeline:
         points = found
         if self.paused:              # keep showing landmarks, but no gesture state builds up
             return FrameResult(points, [], self._status(None))
-        cmds = self.control.update(points, (w, h), t)
+        seen = None if self._gated(t) else points   # countdown: no neutral is learnt yet
+        cmds = self.control.update(seen, (w, h), t)
         self.executor.execute_all(cmds, t)
         return FrameResult(points, cmds, self._status(points))
 
@@ -89,7 +113,8 @@ class Pipeline:
         points = obs.all_points() if obs else None
         if self.paused:
             return FrameResult(points, [], [f"mode: {self.mode}"], [], getattr(c, "message", ""))
-        cmds = c.update(obs, size, t)
+        seen = AirObservation() if self._gated(t) else obs   # countdown: no neutral yet
+        cmds = c.update(seen, size, t)
         self.executor.execute_all(cmds, t)
         if isinstance(c, AirControl):
             return FrameResult(points, cmds, c.status(), [list(s) for s in c.strokes], c.message)

@@ -55,11 +55,17 @@ class Config:
     # a deliberate turn of ~38 deg reaches full speed, and jitter of a face at 1-2 m is ignored.
     look_follow: float = 260.0   # mouse pixels the view moves for a head turn of look_range
     look_range: float = 0.28     # left/right head turn (face widths, ~21 deg) where following ends
-    look_range_y: float = 0.12   # up/down nod (face widths, ~26 deg) where following ends
+    look_range_y: float = 0.07   # up/down nod (face widths, ~15 deg) where following ends;
+                                 # small because the pitch signal saturates near the limits of
+                                 # a head nod (measured: ordinary nods only reach ~0.10 fw)
     look_edge: float = 0.8       # extra turn past the range (share of it) that gives full speed
-    look_speed: float = 350.0    # mouse pixels per second of continuous turning at full speed
+    look_speed: float = 800.0    # mouse pixels per second of continuous turning at full
+                                 # speed; matched to a real head turn's follow speed
+                                 # (measured p90 = 988 px/s), so full turns do not crawl
     look_curve: float = 1.0      # >1 = slower start of the continuous turning
-    look_deadzone: float = 0.012 # slack: head jitter smaller than this (face widths) is ignored
+    look_deadzone: float = 0.03   # slack: head jitter smaller than this (face widths, ~2.5 deg)
+                                  # is ignored; measured face jitter while sitting still is
+                                  # about +-0.025 fw, so less than this makes the view chatter
     look_invert_y: bool = False
     walk_deadzone: float = 0.35  # left hand offset from its rest place (face widths) before walking
     walk_range: float = 1.0      # (game mode) hand offset that counts as a full push

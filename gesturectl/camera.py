@@ -19,6 +19,10 @@ class Camera:
             if cap.isOpened():
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
                 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+                # Ask for 30 fps: some cams negotiate 10 fps at 640x480 over USB2,
+                # which shows up as a choppy 100 ms pipeline no matter how fast the
+                # inference is. Ignored by cams that cannot do it.
+                cap.set(cv2.CAP_PROP_FPS, 30)
                 ok, _ = cap.read()
                 if ok:
                     self.cap, self.backend = cap, backend

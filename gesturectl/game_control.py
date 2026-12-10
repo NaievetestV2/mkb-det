@@ -147,6 +147,26 @@ def stick_vector(offset: tuple[float, float], deadzone: float, full: float
     return offset[0] / mag * scaled, offset[1] / mag * scaled
 
 
+LOOK_FACE_GAP = 1.0    # seconds a face may vanish (a blink, a hand crossing the face on
+                       # its way up) without HeadLook forgetting the head position;
+                       # longer = gone for good. Slew makes the return smooth anyway.
+LOOK_SLEW = 0.05       # face widths per frame the head position may move. A face coming
+                       # back can read 0.2+ fw from where it vanished (measured: single
+                       # frame teleports up to 1.68 fw), and moving there in one frame
+                       # kicked the view into a full-speed spin burst; real head turns
+                       # ramp in over a few frames instead.
+LOOK_DRIFT_TAU = 90.0  # seconds for the neutral to follow a posture that keeps changing.
+                       # Sitting still is not still over a session: the head sank ~0.1
+                       # face widths over 15 minutes of play (measured) - more than the
+                       # whole up range - so a neutral taken at the start left the view
+                       # on the ground and "up" unreachable by the end. At this tau the
+                       # sink rate (0.1 fw / 15 min) settles the offset at ~0.01 fw.
+LOOK_DRIFT_WARMUP = 30.0   # seconds after calibration during which the neutral is left
+                       # alone: the first frames are exactly where the neutral came from,
+                       # and following them would undo the calibration (measured: a 1 s
+                       # turn came out 5% short with no warm-up).
+
+
 class HeadLook:
     """Head direction -> game view, the way face mode's cursor follows the nose.
 
@@ -161,6 +181,9 @@ class HeadLook:
         self.held: list[float] | None = None      # head position after the slack
         self.pos = (0.0, 0.0)                     # where following has put the view (pixels)
         self.value = (0.0, 0.0)                   # head turn in ranges: +-1 = edge
+        self.lost_at: float | None = None         # when the face last disappeared
+        self._last_t: float | None = None
+        self._neutral_at: float | None = None     # when the neutral was learnt (drift warm-up)
 
     @property
     def calibrating(self) -> bool:
@@ -168,32 +191,89 @@ class HeadLook:
 
     def recalibrate(self) -> None:
         self.head.recalibrate()
-        self.held = None
+        self.held, self.lost_at, self._last_t = None, None, None
+        self._neutral_at = None
 
     def update(self, face: Sequence[Point] | None, t: float) -> tuple[float, float, float, float]:
         c = self.cfg
+        dt = 0.5 if self._last_t is None else min(max(t - self._last_t, 0.0), 0.5)
+        self._last_t = t
         off = self.head.update(face, t)
         if off is None:                           # no face / calibrating: stop, no jump later
-            self.held, self.value = None, (0.0, 0.0)
+            if self.head.calibrating:
+                self.held, self.value, self.lost_at = None, (0.0, 0.0), None
+                self._neutral_at = None
+            elif self.lost_at is None:
+                self.lost_at = t                  # brief dropout: freeze, keep the slack
+            elif t - self.lost_at > LOOK_FACE_GAP:
+                self.held, self.value = None, (0.0, 0.0)   # gone for good: re-anchor on return
             return 0.0, 0.0, 0.0, 0.0
+        if self._neutral_at is None:
+            self._neutral_at = t                  # the neutral exists from this frame on
+        off = self._drift(off, t, dt)
+        returning = self.lost_at is not None      # first frame back after a brief dropout
+        self.lost_at = None
         first = self.held is None
         if first:
             self.held = list(off)
         else:
             for i in (0, 1):                      # slack: small back-and-forth does nothing
-                if off[i] - self.held[i] > c.look_deadzone:
-                    self.held[i] = off[i] - c.look_deadzone
-                elif self.held[i] - off[i] > c.look_deadzone:
-                    self.held[i] = off[i] + c.look_deadzone
+                want = self.held[i]
+                if off[i] - want > c.look_deadzone:
+                    want = off[i] - c.look_deadzone
+                elif want - off[i] > c.look_deadzone:
+                    want = off[i] + c.look_deadzone
+                step = want - self.held[i]
+                if abs(step) > LOOK_SLEW:         # ramp, never jump: no whip after a dropout
+                    want = self.held[i] + math.copysign(LOOK_SLEW, step)
+                self.held[i] = want
         u = self.held[0] / c.look_range
         v = self.held[1] / c.look_range_y * (-1 if c.look_invert_y else 1)
         self.value = (u, v)
         pos = (max(-1.0, min(1.0, u)) * c.look_follow, max(-1.0, min(1.0, v)) * c.look_follow)
-        dx, dy = (0.0, 0.0) if first else (pos[0] - self.pos[0], pos[1] - self.pos[1])
-        self.pos = pos
         vx, vy = (math.copysign(min(1.0, max(0.0, abs(a) - 1) / c.look_edge) ** c.look_curve, a)
                   * c.look_speed for a in (u, v))
+        if first or returning:
+            # a face coming (back) starts from where the view already is: no jump, and
+            # the kept slack means a dropout cannot switch the dead zone off every frame
+            self.pos = pos
+            return 0.0, 0.0, vx, vy
+        dx, dy = pos[0] - self.pos[0], pos[1] - self.pos[1]
+        self.pos = pos
         return dx, dy, vx, vy
+
+    def _drift(self, off: tuple[float, float], t: float, dt: float) -> tuple[float, float]:
+        """Let the neutral follow a posture that keeps changing, so the view does not
+        drift away for the rest of the session (measured: the head sinks ~0.1 face
+        widths over 15 minutes of play, which is more than the whole up range).
+
+        Three guards, each measured to matter:
+        * not during LOOK_DRIFT_WARMUP after calibration - the pose the neutral was
+          learnt from is exactly the one being seen, so following it undoes the
+          calibration (a 1 s turn came out 5% short without this);
+        * only while the head is *inside* the ranges: a turn held past the edge is a
+          deliberate, continuous rotation and must keep its neutral (following it
+          would stop the rotation);
+        * `held` is decayed by the same factor as the offset, or the slack dead zone
+          would keep the view parked where the old posture put it.
+        """
+        if self._neutral_at is None or t - self._neutral_at < LOOK_DRIFT_WARMUP:
+            return off                            # fresh neutral: leave it alone
+        if abs(self.value[0]) >= 1.0 or abs(self.value[1]) >= 1.0:
+            return off                            # deliberately turning: leave it alone
+        neutral = self.head.neutral
+        if neutral is None:
+            return off
+        f = min(1.0, dt / LOOK_DRIFT_TAU)
+        if f <= 0.0:
+            return off
+        # off is already the offset from the neutral, so the neutral walks f of the way
+        # towards the pose (neutral + off) and the offset shrinks by that same fraction
+        self.head.neutral = (neutral[0] + off[0] * f, neutral[1] + off[1] * f)
+        self.head.value = (off[0] * (1.0 - f), off[1] * (1.0 - f))
+        if self.held is not None:
+            self.held = [h * (1.0 - f) for h in self.held]
+        return self.head.value
 
 
 class GameControl:
@@ -284,9 +364,15 @@ class GameControl:
 
     def status(self) -> list[str]:
         held = self.keys + [f"mouse {b}" for b in self.buttons]
-        look = ("CALIBRATING - look at the middle of the screen" if self.look.calibrating else
-                f"look x {self.look.value[0]:+.2f} y {self.look.value[1]:+.2f} "
-                f"(+-1 = edge, turns past it)")
+        # the three states are mutually exclusive so "why did turning stop?" is readable
+        # at a glance: no face yet, face lost, or face present but not moved
+        if self.look.calibrating:
+            look = "CALIBRATING - look at your game and hold still"
+        elif self.look.lost_at is not None:
+            look = "FACE LOST - view frozen until the face comes back"
+        else:
+            look = (f"look x {self.look.value[0]:+.2f} y {self.look.value[1]:+.2f} "
+                    f"(+-1 = edge, turns past it)")
         rest = "learning rest place" if self.stick.rest is None else (
             f"offset x {self.stick.offset[0]:+.2f} y {self.stick.offset[1]:+.2f}")
         return [f"mode: game   {look}",

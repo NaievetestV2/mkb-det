@@ -9,6 +9,7 @@ and F9 = recalibrate also work while another window (the game) has focus.
 """
 from __future__ import annotations
 
+import math
 import time
 import tkinter as tk
 
@@ -20,11 +21,17 @@ from .output import Backend, Executor
 from .pipeline import Pipeline
 from .virtual_keyboard import VirtualKeyboard
 
+RECAL_COUNTDOWN = 10.0    # seconds counted 10 -> 0 after F9/C before the new neutral is
+                          # sampled: the user needs time to read the prompt, put their eyes
+                          # on the game and settle, or the neutral captures whatever they
+                          # happened to be looking at (measured: that poisoned two sessions)
+
 
 class App:
     def __init__(self, mode: str, cfg: Config, backend: Backend, camera: Camera,
                  detector: LandmarkDetector, preview: bool = True, log=print, control=None,
-                 gamepad=None, global_hotkeys: bool = False):
+                 gamepad=None, global_hotkeys: bool = False,
+                 startup_countdown: float = RECAL_COUNTDOWN):
         self.cfg, self.camera, self.detector, self.log = cfg, camera, detector, log
         self.root = tk.Tk()
         self.root.title(f"Gesture Control - {mode} mode  (Esc quit, P pause"
@@ -35,7 +42,8 @@ class App:
         self.keyboard = VirtualKeyboard(self.root, backend)
         executor = Executor(backend, screen, cfg, on_toggle_keyboard=self.keyboard.toggle,
                             gamepad=gamepad)
-        self.pipeline = Pipeline(mode, detector, executor, cfg, control=control)
+        self.pipeline = Pipeline(mode, detector, executor, cfg, control=control,
+                                 startup_countdown=startup_countdown)
         self.preview = preview
         self.label = tk.Label(self.root, bg="black")
         if preview:
@@ -54,14 +62,15 @@ class App:
         self.root.bind("<Escape>", lambda e: self.quit())
         self.root.bind("<KeyPress-p>", lambda e: self.toggle_pause())
         self.root.bind("<KeyPress-P>", lambda e: self.toggle_pause())
-        self.root.bind("<KeyPress-c>", lambda e: self.pipeline.recalibrate())
-        self.root.bind("<KeyPress-C>", lambda e: self.pipeline.recalibrate())
+        self.root.bind("<KeyPress-c>", lambda e: self.start_recalibration())
+        self.root.bind("<KeyPress-C>", lambda e: self.start_recalibration())
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self._photo = None
         self._failures = 0
         self._t0 = time.monotonic()
         self._running = False
         self.frames = 0
+        self.recal_at: float | None = None     # countdown deadline; None = no countdown pending
         self.hotkeys = None
         if global_hotkeys:
             from .hotkeys import GlobalHotkeys
@@ -79,13 +88,37 @@ class App:
         self._running = False
         self.root.quit()
 
+    def start_recalibration(self) -> None:
+        """F9/C: count RECAL_COUNTDOWN down on the preview, then sample the new neutral."""
+        if self.recal_at is None:                # a second press during the count changes nothing
+            self.recal_at = time.monotonic() + RECAL_COUNTDOWN
+            self.log(f"recalibrating in {RECAL_COUNTDOWN:.0f}s - look at your game and hold still")
+
     def handle_hotkeys(self) -> None:
         for event in self.hotkeys.drain() if self.hotkeys else ():
             if event == "pause":
                 self.toggle_pause()
             elif event == "recalibrate":
+                self.start_recalibration()
+
+    def _countdown_line(self, t: float) -> str:
+        """The countdown line for the preview, or "" when nothing is pending.
+
+        F9/C samples the new neutral after RECAL_COUNTDOWN; the startup countdown is the
+        same prompt before the very first neutral (see Pipeline.startup_left).
+        """
+        if self.recal_at is not None:
+            left = self.recal_at - time.monotonic()
+            if left <= 0:
+                self.recal_at = None
                 self.pipeline.recalibrate()
                 self.log("recentred")
+                return ""
+            return f"recalibrating in {math.ceil(left)}s - look at your game"
+        left = self.pipeline.startup_left(t)
+        if left > 0:
+            return f"calibrating in {math.ceil(left)}s - look at your game and hold still"
+        return ""
 
     def step(self) -> None:
         if not self._running:
@@ -100,10 +133,13 @@ class App:
             self.root.after(30, self.step)
             return
         self._failures = 0
-        result = self.pipeline.process(frame, time.monotonic() - self._t0)
+        t = time.monotonic() - self._t0
+        line = self._countdown_line(t)           # countdown tick: fires pipeline.recalibrate at 0
+        result = self.pipeline.process(frame, t)
         self.frames += 1
         if self.preview:
-            view = overlay.draw(frame, result.points, result.status, self.pipeline.paused,
+            status = ([line] if line else []) + result.status
+            view = overlay.draw(frame, result.points, status, self.pipeline.paused,
                                 ink=result.ink)
             self._show(view)
         if self.info is not None and self.info.cget("text") != result.info:

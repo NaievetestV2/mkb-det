@@ -220,7 +220,10 @@ def test_air_app_runs_shows_info_and_releases_keys_on_exit():
     cfg = Config(camera_retries=3)
     rec, cam, det = RecordingBackend(), FakeCamera(30, fps=30), FakeAirDetector()
     control = AirControl(cfg, Recognizer(), teach="a")
-    app = App("air", cfg, rec, cam, det, log=lambda *_: None, control=control)
+    # startup_countdown=0: these tests drive the app for ~1 s of session time, while the
+    # real app waits out the "look at your game" prompt first (Pipeline startup gate)
+    app = App("air", cfg, rec, cam, det, log=lambda *_: None, control=control,
+              startup_countdown=0.0)
     assert app.info is not None
     assert app.run() == 0
     assert app.frames == 30 and cam.released and det.closed
@@ -280,7 +283,8 @@ def test_game_app_holds_attack_and_f8_pauses(hotkey_pause):
     from gesturectl.app import App
     cfg = Config(camera_retries=3)
     rec, cam, det = RecordingBackend(), FakeCamera(30, fps=30), FakeGameDetector()
-    app = App("game", cfg, rec, cam, det, log=lambda *_: None, global_hotkeys=True)
+    app = App("game", cfg, rec, cam, det, log=lambda *_: None, global_hotkeys=True,
+              startup_countdown=0.0)               # see the air test: no prompt wait here
     assert app.hotkeys is not None                     # pynput listener started on this display
     if hotkey_pause:
         app.hotkeys.events.put("pause")                # what pressing F8 in the game queues

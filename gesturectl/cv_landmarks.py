@@ -340,7 +340,9 @@ class FaceTracker:
             if not dets:
                 self.roi = None
                 return None
-            d = max(dets, key=lambda d: d.score)
+            # the user sits closest, so the biggest box is theirs: score alone
+            # flickered between people in the room (same bug as pick_face in detector)
+            d = max(dets, key=lambda d: (d.box[2] - d.box[0]) * (d.box[3] - d.box[1]))
             (x0, y0), (x1, y1) = d.keypoints[0], d.keypoints[1]      # right eye -> left eye
             b = d.box
             roi = Roi((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, b[2] - b[0], b[3] - b[1],
