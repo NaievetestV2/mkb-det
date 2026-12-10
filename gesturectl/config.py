@@ -47,34 +47,35 @@ class Config:
     writing_poses: dict = field(default_factory=lambda: dict(WRITING_HAND_DEFAULT))
     other_poses: dict = field(default_factory=lambda: dict(OTHER_HAND_DEFAULT))
     # --- game / gamepad modes (user-requested extension) ---
-    # look: the head is a gamepad stick (rate control, not follow-then-saturate):
-    # inside look_deadzone the view does not move (room to correct aim), past it the view
-    # keeps turning at a speed weighted by the deflection (expo curve), like holding a
-    # stick tilted. Past look_recenter the learnt centre follows the head (chase), so a
-    # 360 turn is repeated pushes of ~26 deg instead of one neck-twisting hold.
+    # look: yaw is a gamepad stick (rate control, not follow-then-saturate): inside
+    # look_deadzone the view does not move (room to correct aim), past it the view keeps
+    # turning at a speed weighted by the deflection (expo curve), like holding a stick
+    # tilted; past look_recenter the learnt centre follows the head (chase), so a 360 turn
+    # is repeated pushes of ~26 deg instead of one neck-twisting hold. Pitch is bounded in
+    # Minecraft, so it follows instead (see look_pitch_follow).
     # Head turn is in face widths (head.head_angles); measured on a real face:
     # ~0.013 fw per degree left/right, ~0.0046 up/down.
     look_range: float = 0.28     # head turn (face widths, ~21 deg) where the turn rate peaks
-    look_range_y: float = 0.16   # up/down nod (face widths, ~35 deg) where the rate peaks;
-                                 # wide because the measured pitch signal saturates near the
-                                 # limits of a nod AND droops ~-0.1 fw when turning far left
-                                 # (cross-coupling, play7) - a wide range keeps that droop
-                                 # at a gentle rate instead of a corkscrew dive
+    look_range_y: float = 0.20   # nod deflection (face widths, eye-based pitch measure)
+                                 # where the pitch follow reaches its travel limit;
+                                 # measured eye pitch spans ~0.5 fw over a full nod
     look_deadzone: float = 0.05   # stick deadband around centre (face widths, ~4 deg yaw /
                                   # ~11 deg pitch): inside it the view never turns, leaving
                                   # room for error and course correction; rest jitter is
                                   # ~0.01 fw, so this is ~5x the noise, not a hair trigger
-    look_speed: float = 150.0    # mouse pixels per second of turning at full deflection.
+    look_speed: float = 120.0    # mouse pixels per second of yaw turning at full deflection.
                                  # User plays at ~100% Minecraft sensitivity (~0.61 deg/px),
-                                 # so this is ~92 deg/s max; the previous 350 was ~215 deg/s
-                                 # sustained ("360 in half a second", play7)
-    look_curve: float = 2.0      # deflection weighting (expo): >1 = fine control near
-                                 # centre, fast at the extremes, like a gamepad stick curve.
-                                 # Squared, just past the deadband creeps at ~4 deg/s
+                                 # so this is ~73 deg/s max; 350 was ~215 deg/s ("360 in half
+                                 # a second", play7) and 150 still overshot (play8: filter lag
+                                 # plus gain - see HeadLook's tracker tuning)
+    look_curve: float = 2.5      # yaw deflection weighting (expo): fine control near centre,
+                                 # fast at the extremes, like a gamepad stick curve.
+    look_pitch_follow: float = 120.0   # pitch is bounded, so it FOLLOWS instead of rate:
+                                 # px of view pitch at full nod deflection (~73 deg at the
+                                 # user's sens). A held nod holds the view there and stops -
+                                 # rate pitch spun for 12.5 s during one held nod (play8)
     look_recenter: float = 0.34  # past this yaw (~26 deg, inside the comfortable neck
                                  # range) the centre chases the head - see LOOK_RECENTRE_CHASE
-    look_recenter_y: float = 0.22   # same for pitch (~48 deg of nod; pitch signal tops out
-                                 # around 0.27 fw measured, so this rarely engages)
     look_invert_y: bool = False
     walk_deadzone: float = 0.35  # left hand offset from its rest place (face widths) before walking
     walk_range: float = 1.0      # (game mode) hand offset that counts as a full push
@@ -95,7 +96,7 @@ class Config:
     def validate(self) -> None:
         positive = ("pinch", "ear", "mar", "gain", "scroll_step", "min_cutoff", "d_cutoff",
                     "commit_gap", "thumb_out", "min_ink", "look_speed", "look_range",
-                    "look_range_y", "look_recenter", "look_recenter_y",
+                    "look_range_y", "look_recenter", "look_pitch_follow",
                     "look_curve", "walk_deadzone", "walk_range", "head_range_x", "head_range_y",
                     "wink_ratio", "wink_open", "stick_range", "trigger_range")
         for name in positive:
@@ -118,10 +119,9 @@ class Config:
         if self.look_deadzone >= min(self.look_range, self.look_range_y):
             raise ValueError("config 'look_deadzone' must be smaller than 'look_range' and "
                              "'look_range_y'")
-        if self.look_recenter <= self.look_range or self.look_recenter_y <= self.look_range_y:
-            raise ValueError("config 'look_recenter'/'look_recenter_y' must be past "
-                             "'look_range'/'look_range_y' (the centre only chases once the "
-                             "turn rate is already at full deflection)")
+        if self.look_recenter <= self.look_range:
+            raise ValueError("config 'look_recenter' must be past 'look_range' (the centre "
+                             "only chases once the turn rate is already at full deflection)")
         if self.wink_ratio >= self.wink_open:
             raise ValueError("config 'wink_ratio' must be smaller than 'wink_open'")
         if self.stick_deadzone >= self.stick_range:

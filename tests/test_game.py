@@ -18,6 +18,7 @@ from gesturectl.detector import AirObservation
 from gesturectl.game_control import (HeadLook, GameControl, GamepadControl, PoseAction,
                                      LOOK_FACE_GAP, stick_vector)
 from gesturectl.gamepad import NEUTRAL, PadState, RecordingGamepad
+from gesturectl.head import head_angles
 from gesturectl.hotkeys import GlobalHotkeys
 from gesturectl.output import Executor, MotionPump, RecordingBackend
 from gesturectl.pipeline import Pipeline
@@ -188,13 +189,17 @@ def test_small_turns_inside_the_deadband_do_not_move():
     assert 0 < v[0] < 0.05 * Config().look_speed
 
 
-def test_nodding_has_its_own_range():
+def test_nodding_pitches_the_view_and_stays_there():
+    """Pitch follows (bounded axis): a held nod pitches the view partway and STAYS -
+    under rate pitch a held nod during a left turn spun the view for 12.5 s (play8)."""
     cfg = Config()
     look, t = calibrated(cfg)
     nod = cfg.look_deadzone + 0.5 * (cfg.look_range_y - cfg.look_deadzone)
-    _, _, v, _ = follow(look, synth.face(nose=(0, nod * FW)), t0=t)
-    assert v[1] == pytest.approx(cfg.look_speed * (0.5 ** cfg.look_curve), rel=0.05)
-    assert v[0] == 0.0
+    _, ty, v, t = follow(look, synth.face(nose=(0, nod * FW)), t0=t)
+    assert ty == pytest.approx(0.5 * cfg.look_pitch_follow, rel=0.15)   # pitched halfway
+    assert v == (0.0, 0.0)                                               # follow, not rate
+    _, ty2, _, _ = follow(look, synth.face(nose=(0, nod * FW)), t0=t)    # nod held still...
+    assert abs(ty2) < 5                                                  # ...view stays put
 
 
 def test_full_deflection_gives_full_rate_and_recentring_keeps_long_turns_going():
@@ -220,8 +225,8 @@ def test_view_stops_when_the_head_comes_back_to_neutral():
     steady rate, head back at centre = stopped within a few frames of slew."""
     cfg = Config()
     look, t = calibrated(cfg)
-    *_, v, t = follow(look, synth.face(nose=(0, 0.2 * FW)), t0=t)       # nod past the pitch range
-    assert v[1] == pytest.approx(cfg.look_speed)                     # steady full rate, no pause
+    _, ty, v, t = follow(look, synth.face(nose=(0, 0.2 * FW)), t0=t)       # nod past the pitch range
+    assert ty == pytest.approx(cfg.look_pitch_follow, rel=0.1) and v == (0.0, 0.0)
     *_, v, t = follow(look, synth.face(), frames=30, t0=t)           # head back at centre
     assert v[0] == pytest.approx(0, abs=1) and v[1] == pytest.approx(0, abs=1)
     assert abs(look.value[1]) < 0.05                                 # stopped, nothing parked
@@ -289,8 +294,8 @@ def test_a_face_gone_for_good_is_forgotten():
 def test_invert_y_and_recalibrate():
     cfg = Config(look_invert_y=True)
     look, t = calibrated(cfg)
-    _, _, v, t = follow(look, synth.face(nose=(0, 0.08 * FW)), t0=t)
-    assert v[1] < 0                                               # down is up when inverted
+    _, ty, _, t = follow(look, synth.face(nose=(0, 0.08 * FW)), t0=t)
+    assert ty < 0                                               # down is up when inverted
     look.recalibrate()
     assert look.calibrating
     assert look.update(synth.face(nose=(0, 60)), t) == (0.0, 0.0, 0.0, 0.0)
@@ -391,18 +396,24 @@ def test_head_is_a_stick_deadband_then_weighted_turn():
     assert 0 < v[0] < cfg.look_speed                 # turning, weighted - not full rate yet
 
 
-def test_pitch_is_suppressed_while_turned_far_sideways():
-    """Play7's corkscrew: turning far left drooped the measured pitch ~-0.1 fw (yaw-pitch
-    coupling in 2D landmarks), so the view dived at full pitch rate while yawing. Pitch
-    authority fades with yaw deflection; the same nod at centre keeps full authority,
-    and a deliberate nod past the pitch range still turns at centre."""
-    cfg = Config()
-    look, t = calibrated(cfg)
-    *_, v, t = follow(look, synth.face(nose=(0.5 * FW, -0.1 * FW)), t0=t)   # yawed far, pitch drooped
-    assert v[0] < 0 and abs(v[1]) < 0.1 * cfg.look_speed                    # turning, barely pitching
-    look2, t2 = calibrated(cfg)
-    *_, v2, _ = follow(look2, synth.face(nose=(0, -0.1 * FW)), t0=t2)       # same pitch at centre
-    assert abs(v2[1]) > abs(v[1]) * 2                                       # full authority there
+def test_pitch_measure_ignores_the_yaw_droop():
+    """Play8: turning far left drooped the old forehead/chin pitch measure by ~0.1 fw
+    (corr(yaw,pitch) +0.43 on the user's recordings - the view corkscrewed while turning).
+    The eye-line pitch measure stays flat under the same constructed yaw geometry, while
+    a real nod (nose moving down) still reads as pitch."""
+    def pts(nose, chin_x, fore_x, cl, cr):
+        p = [(320.0, 240.0)] * 478
+        p[234], p[454] = cl, cr
+        p[10], p[152] = (fore_x, 170.0), (chin_x, 350.0)
+        p[33], p[263] = (260.0, 220.0), (380.0, 220.0)
+        p[1] = nose
+        return p
+    yaw0, pitch0 = head_angles(pts((320, 270), 320, 320, (260, 260), (380, 260)))
+    yaw1, pitch1 = head_angles(pts((262, 272), 352, 296, (292, 254), (378, 264)))
+    assert abs(yaw1 - yaw0) > 0.3                    # genuinely yawed in the construction
+    assert abs(pitch1 - pitch0) < 0.06               # ...but pitch barely moves
+    _, pitch2 = head_angles(pts((320, 294), 320, 320, (260, 260), (380, 260)))
+    assert pitch2 - pitch0 > 0.15                    # a real nod still reads clearly
 
 
 def test_still_head_jitter_at_two_metres_does_not_move():

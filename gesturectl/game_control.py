@@ -175,34 +175,36 @@ LOOK_RECENTRE_CHASE = 0.25   # face widths per second the neutral follows the po
 LOOK_RECENTRE_INNER = 0.35   # where the neutral settles after a chase, as a share of the
                        # active range above the deadband: past the deadband (so the turn
                        # continues at a gentle rate), well short of full deflection.
-LOOK_PITCH_YAW_RANGE = 0.5   # fw of yaw deflection over which pitch authority fades to the
-LOOK_PITCH_YAW_FLOOR = 0.25  # floor. Measured play7: turning far left droops the pitch
-                       # signal ~-0.1 fw (2D landmark geometry, yaw-pitch coupling), which
-                       # at full pitch gain corkscrewed the view diagonally. Deliberate
-                       # pitch-while-far-yawed aiming is rare; straight-ahead pitch is full.
 
 
 class HeadLook:
-    """Head direction -> game view as a gamepad stick (rate control).
+    """Head direction -> game view: yaw as a stick, pitch as a bounded follow.
 
-    The deflection from the learnt neutral is the stick position: inside
+    Yaw deflection from the learnt neutral is the stick position: inside
     `look_deadzone` nothing turns (room to correct aim without moving the mouse),
     past it the view turns continuously at a speed weighted by the deflection
     (`look_curve` expo), exactly like holding a tilted stick - Minecraft only ever
     sees relative deltas under pointer lock, and a held deflection keeps turning
     instead of moving-then-pausing-then-catching-up (the old follow model's
-    stutter, play5/play6 user report). Past `look_recenter`(_y) the neutral chases
-    the pose (`_recenter`), so 360 degrees is repeated ~26 deg pushes.
+    stutter, play5/play6 user report). Past `look_recenter` the neutral chases
+    the pose (`_recenter`), so 360 degrees is repeated ~26 deg pushes. Pitch is a
+    bounded axis in Minecraft, so it follows instead of rating: the view pitches
+    to where the nod points and stops there (a held nod under rate pitch spun the
+    view for 12.5 s in play8).
 
-    update() returns (dx, dy, vx, vy) for the existing MotionPump interface; dx/dy
-    stay 0 now (pure rate). x + = right, y + = down.
+    update() returns (dx, dy, vx, vy) for the existing MotionPump interface: yaw is
+    pure rate (dx=0); pitch dy is this frame's step toward the pitch target for the
+    current nod, and vy stays 0. x + = right, y + = down.
     """
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        self.head = HeadTracker()
+        # livelier smoothing than face mode's: at 10 fps the calm filter's lag made every
+        # turn overshoot ("adjusts way too much", play8); the deadband absorbs the jitter
+        self.head = HeadTracker(min_cutoff=2.0, beta=0.3)
         self.defl: list[float] | None = None      # slew-limited stick deflection (fw)
-        self._chasing = [False, False]            # per axis: recentre latch (see _recenter)
+        self._chasing = False                     # yaw recentre latch (see _recenter)
+        self.pitch_pos = 0.0                      # pitch follow travel emitted so far (px)
         self.value = (0.0, 0.0)                   # deflection in ranges: +-1 = full rate
         self.lost_at: float | None = None         # when the face last disappeared
         self._last_t: float | None = None
@@ -215,7 +217,8 @@ class HeadLook:
     def recalibrate(self) -> None:
         self.head.recalibrate()
         self.defl, self.lost_at, self._last_t = None, None, None
-        self._chasing = [False, False]
+        self._chasing = False
+        self.pitch_pos = 0.0
         self._neutral_at = None
 
     def update(self, face: Sequence[Point] | None, t: float) -> tuple[float, float, float, float]:
@@ -242,13 +245,14 @@ class HeadLook:
             # emit nothing yet, so a teleport cannot fling the view before the slew ramps
             self.defl = list(off)
             self._set_value()
+            self.pitch_pos = self._pitch_target()
             return 0.0, 0.0, 0.0, 0.0
         reach = LOOK_SLEW_RATE * dt               # ramp, never jump: no whip after a dropout
         for i in (0, 1):
             step = off[i] - self.defl[i]
             self.defl[i] += max(-reach, min(reach, step))
         self._set_value()
-        return 0.0, 0.0, self._rate(0), self._rate(1)
+        return 0.0, self._pitch_dy(), self._rate(0), 0.0
 
     def _set_value(self) -> None:
         c = self.cfg
@@ -256,58 +260,66 @@ class HeadLook:
                       self.defl[1] / c.look_range_y * (-1 if c.look_invert_y else 1))
 
     def _rate(self, i: int) -> float:
-        """Stick deflection -> turn speed (px/s) for one axis."""
+        """Yaw stick deflection -> turn speed (px/s). Pitch follows instead (bounded)."""
         c = self.cfg
         dead = c.look_deadzone
-        rng = c.look_range if i == 0 else c.look_range_y
         mag = abs(self.defl[i])
         if mag <= dead:
             return 0.0
-        frac = min(1.0, (mag - dead) / (rng - dead)) ** c.look_curve
-        if i == 1:
-            frac *= max(LOOK_PITCH_YAW_FLOOR,
-                        1.0 - abs(self.defl[0]) / LOOK_PITCH_YAW_RANGE)
-        v = math.copysign(frac * c.look_speed, self.defl[i])
-        return -v if i == 1 and c.look_invert_y else v
+        frac = min(1.0, (mag - dead) / (c.look_range - dead)) ** c.look_curve
+        return math.copysign(frac * c.look_speed, self.defl[i])
+
+    def _pitch_target(self) -> float:
+        """Where the pitch follow wants the view (px from level) for the current nod:
+        0 inside the deadband, look_pitch_follow at/past look_range_y, linear between."""
+        c = self.cfg
+        mag = abs(self.defl[1])
+        eff = min(1.0, max(0.0, (mag - c.look_deadzone) / (c.look_range_y - c.look_deadzone)))
+        v = math.copysign(eff * c.look_pitch_follow, self.defl[1])
+        return -v if c.look_invert_y else v
+
+    def _pitch_dy(self) -> float:
+        """This frame's pitch step toward the target. A held nod emits once, then stops:
+        rate pitch instead spun for 12.5 s during one held left-turn (play8)."""
+        target = self._pitch_target()
+        dy = target - self.pitch_pos
+        self.pitch_pos = target
+        return dy
 
     def _recenter(self, off: tuple[float, float], dt: float) -> tuple[float, float]:
         """Past the recentre limit the centre follows the head (rate-limited), so a long
         turn is repeated pushes inside a comfortable neck range instead of one twist.
 
-        The neutral walks toward the pose at LOOK_RECENTRE_CHASE fw/s until the deflection
-        is back at the inner point (just past the deadband). The chase latches per axis:
+        The neutral walks toward the pose at LOOK_RECENTRE_CHASE fw/s until the yaw
+        deflection is back at the inner point (just past the deadband). The chase latches:
         it engages past the limit but only disengages at the inner point - without the
         latch it would stop the moment the deflection dipped under the limit and park at
         full rate (measured). While the head keeps turning faster than the chase, the
         deflection stays past the limit and the rate stays near full - the turn never
         pauses to catch up. When the head stops past the limit, the deflection relaxes to
         the inner point and the turn eases to a gentle rate; putting the head back to
-        the (new) centre stops it, like easing a stick back.
+        the (new) centre stops it, like easing a stick back. Yaw only: pitch is bounded
+        and follows (`_pitch_dy`), so it never chases - a chased pitch centre turned a
+        held nod into 13 s of continuous pitch rotation (play8).
         """
         neutral = self.head.neutral
         if neutral is None:
             return off
         c = self.cfg
-        limits = ((c.look_recenter, c.look_range), (c.look_recenter_y, c.look_range_y))
-        new = [neutral[0], neutral[1]]
-        adj = [off[0], off[1]]
-        for i, (limit, rng) in enumerate(limits):
-            inner = c.look_deadzone + LOOK_RECENTRE_INNER * (rng - c.look_deadzone)
-            if not self._chasing[i] and abs(off[i]) > limit:
-                self._chasing[i] = True           # engaged: keep chasing to the inner point
-            if not self._chasing[i]:
-                continue
-            if abs(off[i]) <= inner:
-                self._chasing[i] = False
-                continue
-            step = min(abs(off[i]) - inner, LOOK_RECENTRE_CHASE * dt)
-            s = 1.0 if off[i] > 0 else -1.0
-            new[i] += s * step
-            adj[i] -= s * step
-        if new != [neutral[0], neutral[1]]:
-            self.head.neutral = (new[0], new[1])
-            self.head.value = (adj[0], adj[1])
-        return adj[0], adj[1]
+        inner = c.look_deadzone + LOOK_RECENTRE_INNER * (c.look_range - c.look_deadzone)
+        if not self._chasing and abs(off[0]) > c.look_recenter:
+            self._chasing = True                  # engaged: keep chasing to the inner point
+        if not self._chasing:
+            return off
+        if abs(off[0]) <= inner:
+            self._chasing = False
+            return off
+        step = min(abs(off[0]) - inner, LOOK_RECENTRE_CHASE * dt)
+        s = 1.0 if off[0] > 0 else -1.0
+        self.head.neutral = (neutral[0] + s * step, neutral[1])
+        adj = (off[0] - s * step, off[1])
+        self.head.value = adj
+        return adj
 
     def _drift(self, off: tuple[float, float], t: float, dt: float) -> tuple[float, float]:
         """Let the neutral follow a posture that keeps changing, so the view does not

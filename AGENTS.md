@@ -72,11 +72,11 @@ Game/gamepad modes are **post-report extensions** (the written report covers han
    flow is to place the left hand at rest and hold still). `F9`/`recalibrate()` resets all of them.
 4. **OneEuro timestamps must strictly increase.** If `t` goes backwards the filter freezes and
    `update()` keeps returning the previous value — tests must thread the returned `t` along.
-5. **Look motion is continuous, not per-frame jumps:** `HeadLook` is rate control (head as a
-   stick - deflection past `look_deadzone` -> turn rate, past `look_recenter` the centre
-   chases); `MotionPump` (output.py) emits small `MoveBy` steps at 120 Hz from the velocity
-   and stops itself 0.3 s after frames stop. Games read movementX/Y under pointer lock, so
-   absolute moves are wrong.
+5. **Look motion is continuous, not per-frame jumps:** `HeadLook` is rate control for yaw
+   (head as a stick - deflection past `look_deadzone` -> turn rate, past `look_recenter` the
+   centre chases) and bounded follow for pitch (dy steps toward the nod target, vy=0);
+   `MotionPump` (output.py) emits small `MoveBy` steps at 120 Hz and stops itself 0.3 s after
+   frames stop. Games read movementX/Y under pointer lock, so absolute moves are wrong.
 6. **x11_typer borrows from the live X server keymap, which outlives the process.**
    `close()` (registered with `atexit`) must give keycodes back, and `_borrowed()` reclaims
    keycodes left by killed runs — otherwise each run eats 2 keycodes and the Thai GUI tests
@@ -250,6 +250,31 @@ triangle". Replay of play7 (236 s, 10.0 fps steady, face 99.8%) traced both:
   `look_recenter_y` 0.16→0.22, and pitch authority fades with yaw deflection
   (`LOOK_PITCH_YAW_RANGE` 0.5 fw to `LOOK_PITCH_YAW_FLOOR` 0.25). Replay: diagonal frames
   163→5, |vy| p90 350→30. A true fix would use MediaPipe's 3D pose matrix - noted, not done.
+
+### play8 (hybrid pitch): the 360-degree pitch spin was chase + coupling
+
+User verdict: correction zone works, continuous yaw works but is still too fast and
+"adjusts way too much" (overshoot); looking up/down felt like a full 360 rotation instead
+of looking up/down; possibly related to their slanted face. Replay (196 s, steady 10 fps):
+
+- **Pitch spun for 12.5 s straight** (t=181-194): the user was simply holding a left turn
+  (raw yaw ≈ −0.5) the whole time. Two stacked causes: (a) the old forehead/chin pitch
+  measure drooped −0.07…−0.14 fw under that yaw, and (b) pitch *rate* + pitch chase kept
+  the rate alive indefinitely while deflected. Fixes: pitch measure switched to the eye
+  line in `head_angles` (offline on play7+8 landmarks: corr(yaw,pitch) +0.43/+0.20 → −0.06/−0.10,
+  and flat through the whole 13 s window; the user's slanted-face baseline is absorbed by
+  calibration either way), and pitch is now a bounded **follow** (`look_pitch_follow` px at
+  full nod, dy steps toward target, vy always 0) with no chase. Replay: that window drifts
+  5 px in 13 s; pitch_pos is bounded ±120 px by construction. TrackIR-style absolute pitch
+  is the established pattern for a clamped axis - yaw keeps stick+chase (unbounded), pitch
+  follows. `look_recenter_y` removed.
+- **Yaw overshoot**: gain 150→120 px/s (~73 deg/s at their 100% sens), curve 2.0→2.5, and
+  the game-mode tracker smoothing loosened (`HeadTracker(min_cutoff=2.0, beta=0.3)` vs face
+  mode's 1.0/0.1) because filter lag at 10 fps is what "adjusts way too much" feels like;
+  the 0.05 fw deadband absorbs the extra jitter. Median |vx| on play8 replay: 18→6 px/s.
+- Long-term proper fix for coupling remains MediaPipe's 3D facial transformation matrix;
+  the eye-line measure is the measured-good 2D approximation. Note `head_angles` pitch
+  changed definition for face mode too (same decoupling benefit; synth tests still pass).
 
 ### Diagnostics toolkit
 

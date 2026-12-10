@@ -6,10 +6,15 @@ distance to the camera (30 cm vs 2 m is a 7x difference), so the cursor ran to
 the screen edges and game look drifted to the floor.
 
 Here the nose is measured against the user's own face instead: how far it sits
-left/right of the middle of the face outline, and up/down from the middle of the
-forehead-chin line, both divided by the face width, in the face's own axes (head
-tilt does not count). That depends on head rotation only, not on position,
-distance, or a camera below or above the screen (the neutral pose is calibrated).
+left/right of the middle of the face outline, and up/down from the eye line, both
+divided by the face width, in the face's own axes (head tilt does not count).
+That depends on head rotation only, not on position, distance, or a camera below
+or above the screen (the neutral pose is calibrated).
+
+Pitch uses the eye line, not the forehead-chin midpoint it used before: under a
+hard yaw the chin/forehead landmarks swing and dragged the old pitch measure by
+~0.1 fw (corr(yaw,pitch) +0.43 on the user's own recordings - the game view
+corkscrewed while turning), while the eye-line measure stays flat (corr -0.06).
 """
 from __future__ import annotations
 
@@ -42,13 +47,13 @@ def head_angles(face: Sequence[Point]) -> tuple[float, float]:
     if fw <= 0:
         return 0.0, 0.0
     ux, uy = (rx - lx) / fw, (ry - ly) / fw          # face's x axis (image left -> right)
-    vx, vy = -uy, ux                                 # face's down axis
     nx, ny = face[NOSE_TIP]
     mx, my = (lx + rx) / 2, (ly + ry) / 2
-    cx = (face[FOREHEAD][0] + face[CHIN][0]) / 2
-    cy = (face[FOREHEAD][1] + face[CHIN][1]) / 2
     yaw = -((nx - mx) * ux + (ny - my) * uy) / fw
-    pitch = ((nx - cx) * vx + (ny - cy) * vy) / fw
+    ex, ey = (face[R_EYE[0]][0] + face[L_EYE[3]][0]) / 2, (face[R_EYE[0]][1] + face[L_EYE[3]][1]) / 2
+    ax, ay = face[CHIN][0] - face[FOREHEAD][0], face[CHIN][1] - face[FOREHEAD][1]
+    an = math.hypot(ax, ay) or 1.0
+    pitch = ((nx - ex) * ax + (ny - ey) * ay) / an / fw
     return yaw, pitch
 
 
