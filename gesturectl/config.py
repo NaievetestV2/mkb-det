@@ -50,23 +50,23 @@ class Config:
     # look: yaw is a gamepad stick (rate control, not follow-then-saturate): inside
     # look_deadzone the view does not move (room to correct aim), past it the view keeps
     # turning at a speed weighted by the deflection (expo curve), like holding a stick
-    # tilted; past look_recenter the learnt centre follows the head (chase), so a 360 turn
-    # is repeated pushes of ~26 deg instead of one neck-twisting hold. Pitch is bounded in
+    # tilted, proportionally across the whole usable head range; turning fully around is
+    # repeated pushes (lean, return to centre, lean again). Pitch is bounded in
     # Minecraft, so it follows instead (see look_pitch_follow).
     # Head turn is in face widths (head.head_angles); measured on a real face:
     # ~0.013 fw per degree left/right, ~0.0046 up/down.
-    look_range: float = 0.55     # head turn (face widths, ~42 deg) where the yaw rate peaks.
-                                 # Widened from 0.28 (play10: the whole mapping saturated in
-                                 # the first ~21 deg - "small grid"); measured leans run
-                                 # p50 0.11 / p90 0.29 fw, so response now spreads across
-                                 # the range actually used
-    look_range_y: float = 0.30   # nod deflection (face widths, eye-based pitch measure)
+    look_range: float = 0.85     # head turn (face widths, ~65 deg) where the yaw rate peaks.
+                                 # Widened twice (0.28 -> 0.55 -> 0.85): measured leans run
+                                 # p50 0.08 / p90 0.34 fw, so the response must stay
+                                 # proportional across the whole usable range instead of
+                                 # saturating - "small grid" (play10/play11, user verdict)
+    look_range_y: float = 0.45   # nod deflection (face widths, eye-based pitch measure)
                                  # where the pitch follow reaches its travel limit;
                                  # measured eye pitch spans ~0.5 fw over a full nod
-    look_deadzone: float = 0.08   # yaw safe zone (face widths, ~6 deg): inside it the view
+    look_deadzone: float = 0.12   # yaw safe zone (face widths, ~9 deg): inside it the view
                                   # never turns, leaving room for error and course
                                   # correction; rest jitter is ~0.01 fw
-    look_deadzone_y: float = 0.04  # pitch safe zone (eye-based fw, ~7 deg): pitch fw-per-
+    look_deadzone_y: float = 0.06  # pitch safe zone (eye-based fw, ~11 deg): pitch fw-per-
                                   # degree is ~2.4x smaller than yaw, so a shared deadband
                                   # would leave pitch dead for ordinary small nods
     look_speed: float = 120.0    # mouse pixels per second of yaw turning at full deflection.
@@ -74,18 +74,19 @@ class Config:
                                  # so this is ~73 deg/s max; 350 was ~215 deg/s ("360 in half
                                  # a second", play7) and 150 still overshot (play8: filter lag
                                  # plus gain - see HeadLook's tracker tuning)
-    look_curve: float = 1.5      # yaw deflection weighting (expo): fine control near centre,
-                                 # fast at the extremes, like a gamepad stick curve. Lower
-                                 # than before (2.5) because the widened range already
-                                 # spreads the response; mid leans now turn ~15-25% rate
+    look_curve: float = 1.2      # yaw deflection weighting (expo): near-linear - the wide
+                                 # range itself spreads the response, so only a gentle
+                                 # weighting remains for fine centre control
     look_pitch_follow: float = 90.0    # pitch is bounded, so it FOLLOWS instead of rate:
                                  # px of view pitch at full nod deflection (~55 deg at the
                                  # user's sens, kept clear of Minecraft's ±89.89 deg clamp
                                  # where yaw turns into spin-around-your-feet). A held nod
                                  # holds the view there and stops (play8, play9)
-    look_recenter: float = 0.70  # past this yaw (~54 deg) the centre chases the head - see
-                                 # LOOK_RECENTRE_CHASE. Wide like the rest of the grid; the
-                                 # valid-range freeze at 0.85 fw still stops profile garbage
+    look_recenter: float = 0.95  # past this yaw the centre chases the head - see
+                                 # LOOK_RECENTRE_CHASE. Default sits past the valid-range
+                                 # freeze (0.85 fw), so by default turning is repeated
+                                 # pushes (lean, return, lean) and the chase is inert;
+                                 # lower it (with look_range) only for a narrower grid
     look_invert_y: bool = False
     walk_deadzone: float = 0.35  # left hand offset from its rest place (face widths) before walking
     walk_range: float = 1.0      # (game mode) hand offset that counts as a full push

@@ -316,6 +316,20 @@ partly this: neutral/baseline were fine, response just never engaged). Replay pl
 wide grid: |vx| p90 80->41 px/s. Neck-travel note: chase now engages at ~54 deg instead of
 26 - the user's explicit trade for a big grid; snap-back still stops the return instantly.
 
+### play11: wider still — finer response (user chose the option explicitly)
+
+Play10's widening (range 0.55) saturated on only 2% of frames, yet the user still called
+it not big enough ("like 100x bigger"). Asked with measured numbers on the table, they
+chose "wider range, finer response" over a huge safe zone or absolute 1:1. Applied:
+`look_range` 0.55->0.85 fw (~65 deg, full rate only at the valid edge), deadband
+0.08->0.12 fw (~9 deg), curve 1.5->1.2 (near-linear), pitch range 0.30->0.45 and pitch
+deadband 0.04->0.06 with it; `look_recenter` default moved past the valid freeze (0.95)
+so the chase retires by default - turning around is repeated pushes, and the snap-back
+still covers custom narrow configs (tested on one). Replay play11: |vx| p50 0 / p75 9 /
+p90 28 px/s (was 14/50 at the 0.55 grid, 80+ narrow) - response now proportional across
+the leans actually used. If the user still feels it too coarse/fast, the remaining knob
+is `look_speed` in deg/s at their 100% MC sens - do not re-narrow the range.
+
 ### Diagnostics toolkit
 
 - `python main.py game --record FILE` → JSONL landmarks only (t, size, face, hands,
