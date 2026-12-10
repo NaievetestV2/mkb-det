@@ -70,10 +70,11 @@ class Config:
                                  # plus gain - see HeadLook's tracker tuning)
     look_curve: float = 2.5      # yaw deflection weighting (expo): fine control near centre,
                                  # fast at the extremes, like a gamepad stick curve.
-    look_pitch_follow: float = 120.0   # pitch is bounded, so it FOLLOWS instead of rate:
-                                 # px of view pitch at full nod deflection (~73 deg at the
-                                 # user's sens). A held nod holds the view there and stops -
-                                 # rate pitch spun for 12.5 s during one held nod (play8)
+    look_pitch_follow: float = 90.0    # pitch is bounded, so it FOLLOWS instead of rate:
+                                 # px of view pitch at full nod deflection (~55 deg at the
+                                 # user's sens, kept clear of Minecraft's ±89.89 deg clamp
+                                 # where yaw turns into spin-around-your-feet). A held nod
+                                 # holds the view there and stops (play8, play9)
     look_recenter: float = 0.34  # past this yaw (~26 deg, inside the comfortable neck
                                  # range) the centre chases the head - see LOOK_RECENTRE_CHASE
     look_invert_y: bool = False

@@ -151,11 +151,22 @@ def stick_vector(offset: tuple[float, float], deadzone: float, full: float
 LOOK_FACE_GAP = 1.0    # seconds a face may vanish (a blink, a hand crossing the face on
                        # its way up) without HeadLook forgetting the head position;
                        # longer = gone for good. Slew makes the return smooth anyway.
-LOOK_SLEW_RATE = 1.5   # face widths per second the (slew-limited) deflection may move. A
-                       # face coming back can read 0.2+ fw from where it vanished
+LOOK_SLEW_RATE = 1.5   # face widths per second the (slew-limited) yaw deflection may move.
+                       # A face coming back can read 0.2+ fw from where it vanished
                        # (measured: single-frame teleports up to 1.68 fw), and using that
                        # at once kicked the view into a full-speed spin burst; real head
                        # turns ramp in over a few frames instead (fast turns ~2 fw/s).
+LOOK_PITCH_SLEW_RATE = 0.8   # pitch deflection slew (fw/s): slower than yaw because the
+                       # pitch measure whips at extreme poses (play9: raw pitch swung
+                       # 0.25->0.53 fw in 0.6 s at yaw ~-1.1) and a nod never needs faster.
+LOOK_YAW_VALID = 0.85  # fw from the calibration heading beyond which landmark yaw/pitch
+                       # stop being trustworthy (near-profile faces: play9 raw pitch whipped
+                       # 0.28 fw in half a second there). Past it the view freezes like a
+                       # mouse at the table edge - a physical mouse simply cannot go there,
+                       # and following garbage is worse than stopping.
+LOOK_YAW_PITCH_DAMP = 0.6    # share of yaw rate given up at full pitch travel: near the
+                       # pitch clamp, yaw becomes spin-around-your-feet (gimbal zone);
+                       # FPS cameras clamp pitch at ±89.x deg for exactly this reason.
 LOOK_DRIFT_TAU = 90.0  # seconds for the neutral to follow a posture that keeps changing.
                        # Sitting still is not still over a session: the head sank ~0.1
                        # face widths over 15 minutes of play (measured) - more than the
@@ -205,6 +216,7 @@ class HeadLook:
         self.defl: list[float] | None = None      # slew-limited stick deflection (fw)
         self._chasing = False                     # yaw recentre latch (see _recenter)
         self.pitch_pos = 0.0                      # pitch follow travel emitted so far (px)
+        self._yaw_zero: float | None = None       # calibrated heading (valid-range origin)
         self.value = (0.0, 0.0)                   # deflection in ranges: +-1 = full rate
         self.lost_at: float | None = None         # when the face last disappeared
         self._last_t: float | None = None
@@ -219,6 +231,7 @@ class HeadLook:
         self.defl, self.lost_at, self._last_t = None, None, None
         self._chasing = False
         self.pitch_pos = 0.0
+        self._yaw_zero = None
         self._neutral_at = None
 
     def update(self, face: Sequence[Point] | None, t: float) -> tuple[float, float, float, float]:
@@ -230,6 +243,7 @@ class HeadLook:
             if self.head.calibrating:
                 self.defl, self.value, self.lost_at = None, (0.0, 0.0), None
                 self._neutral_at = None
+                self._yaw_zero = None
             elif self.lost_at is None:
                 self.lost_at = t                  # brief dropout: freeze, keep the stick
             elif t - self.lost_at > LOOK_FACE_GAP:
@@ -237,6 +251,25 @@ class HeadLook:
             return 0.0, 0.0, 0.0, 0.0
         if self._neutral_at is None:
             self._neutral_at = t                  # the neutral exists from this frame on
+            if self.head.neutral is not None:
+                self._yaw_zero = self.head.neutral[0]
+        if (self._yaw_zero is not None and self.head.neutral is not None
+                and abs(off[0] + self.head.neutral[0] - self._yaw_zero) > LOOK_YAW_VALID):
+            # past the valid range (near-profile): landmarks whip, so freeze like a mouse
+            # at the table edge instead of following garbage; defl/pitch_pos are kept and
+            # the slew ramps back in on return
+            return 0.0, 0.0, 0.0, 0.0
+        if (self._yaw_zero is not None and self.head.neutral is not None
+                and abs(self.head.neutral[0] - self._yaw_zero) > c.look_deadzone
+                and abs(off[0] + self.head.neutral[0] - self._yaw_zero) <= c.look_deadzone):
+            # head physically back at the calibration heading: snap the (possibly chased)
+            # centre to it, or the return would read as a large opposite deflection and
+            # spin the view backwards (play9). The heading reached stays; the stick just
+            # recentres, like easing a stick back to centre.
+            self.head.neutral = (self.head.neutral[0] + off[0], self.head.neutral[1])
+            self.head.value = (0.0, off[1])
+            self._chasing = False
+            off = (0.0, off[1])
         off = self._drift(off, t, dt)
         off = self._recenter(off, dt)
         self.lost_at = None
@@ -247,8 +280,8 @@ class HeadLook:
             self._set_value()
             self.pitch_pos = self._pitch_target()
             return 0.0, 0.0, 0.0, 0.0
-        reach = LOOK_SLEW_RATE * dt               # ramp, never jump: no whip after a dropout
         for i in (0, 1):
+            reach = (LOOK_SLEW_RATE if i == 0 else LOOK_PITCH_SLEW_RATE) * dt
             step = off[i] - self.defl[i]
             self.defl[i] += max(-reach, min(reach, step))
         self._set_value()
@@ -267,6 +300,7 @@ class HeadLook:
         if mag <= dead:
             return 0.0
         frac = min(1.0, (mag - dead) / (c.look_range - dead)) ** c.look_curve
+        frac *= 1.0 - LOOK_YAW_PITCH_DAMP * abs(self.pitch_pos) / c.look_pitch_follow
         return math.copysign(frac * c.look_speed, self.defl[i])
 
     def _pitch_target(self) -> float:

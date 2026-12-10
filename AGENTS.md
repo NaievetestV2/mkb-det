@@ -276,6 +276,30 @@ of looking up/down; possibly related to their slanted face. Replay (196 s, stead
   the eye-line measure is the measured-good 2D approximation. Note `head_angles` pitch
   changed definition for face mode too (same decoupling benefit; synth tests still pass).
 
+### play9: garbage past the table edge, chase-unwind spin (user's mouse analogy)
+
+User verdict: pitch follow "doesn't work"; their key insight - drag a mouse down far enough
+and Minecraft would spin 360 looking straight down, but cable+table edge physically prevent
+it; the camera is likely too sensitive. They asked for research on comparable projects first.
+Findings (Tracky Mouse/evia­cam, PhoenixHeadTracker, OpenTrack, FPS camera math):
+
+- Established tools bound the valid range explicitly: Tracky Mouse point mode recentres by
+  pushing the cursor to the screen edge; OpenTrack/Phoenix use absolute mapping with designed
+  saturation + a centre key; FPS cameras clamp pitch at ±89.x deg because at the clamp yaw
+  degenerates (gimbal zone: spin-around-your-feet). A physical mouse has a hard table edge;
+  landmark measures have no such stop - past ~65 deg yaw they whip.
+- Play9 replay confirms: at raw yaw −0.95…−1.13 the eye-pitch measure itself swung
+  0.25→0.53 fw in 0.6 s and vx flipped −120→+120 within a second (t=111-114 window) - we
+  were following garbage. Second failure: after chase moved the centre right, returning the
+  head to screen centre read as a large opposite deflection (full-rate unwind spin).
+- Fixes: **valid-range freeze** past `LOOK_YAW_VALID` 0.85 fw from the calibration heading
+  (table edge; state kept, slew resumes on return); **snap-back** - if the head physically
+  returns to the calibration heading after a chase, the centre snaps to it (only when the
+  centre actually moved, else small leans would eat the neutral); yaw damped 60% at full
+  pitch travel (`LOOK_YAW_PITCH_DAMP`); pitch slew slowed (`LOOK_PITCH_SLEW_RATE` 0.8 fw/s);
+  `look_pitch_follow` 120→90 px (~55 deg, clear of the clamp). Replay: pitch bounded ±90,
+  median |vx| 2 px/s, p90 80→47.
+
 ### Diagnostics toolkit
 
 - `python main.py game --record FILE` → JSONL landmarks only (t, size, face, hands,

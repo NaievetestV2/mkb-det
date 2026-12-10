@@ -205,15 +205,15 @@ def test_nodding_pitches_the_view_and_stays_there():
 def test_full_deflection_gives_full_rate_and_recentring_keeps_long_turns_going():
     cfg = Config()
     look, t = calibrated(cfg)
-    dx, dy, (vx, vy), _ = follow(look, synth.face(nose=(-0.9 * FW, 0)), t0=t)
+    dx, dy, (vx, vy), _ = follow(look, synth.face(nose=(-0.7 * FW, 0)), t0=t)
     assert (dx, dy) == (0.0, 0.0)                                    # pure rate, no follow jumps
     assert vx == pytest.approx(cfg.look_speed) and vy == 0           # held past the range: full rate
     # same held turn for 10 s more: the centre has chased the head (recentred), so the
-    # rate eased off full - the neck is no longer twisted 0.9 fw from centre, yet the
+    # rate eased off full - the neck is no longer twisted 0.7 fw from centre, yet the
     # view is still turning (gentle rate at the inner point), and turning the head
     # further would speed it back up.
     neutral0 = look.head.neutral
-    *_, v, _ = follow(look, synth.face(nose=(-0.9 * FW, 0)), frames=int(10 / DT), t0=t)
+    *_, v, _ = follow(look, synth.face(nose=(-0.7 * FW, 0)), frames=int(10 / DT), t0=t)
     assert look.head.neutral != neutral0                             # centre followed the head
     assert 0 < v[0] < cfg.look_speed
 
@@ -363,13 +363,13 @@ def test_a_turn_held_far_past_the_recentre_keeps_turning_gently():
     instead of stopping (the old follow model either saturated or stopped outright)."""
     cfg = Config()
     look, t = calibrated(cfg)
-    face = synth.face(nose=(-0.9 * FW, 0))             # far past the recentre limit, held still
+    face = synth.face(nose=(-0.7 * FW, 0))             # far past the recentre limit (inside valid range), held still
     for _ in range(int(60 / DT)):
         look.update(face, t)
         t += DT
     _, _, vx, vy = look.update(face, t)
     assert 0 < vx < cfg.look_speed and vy == 0          # still turning, eased off full rate
-    assert abs(look.defl[0]) < cfg.look_range           # neck no longer twisted 0.9 fw
+    assert abs(look.defl[0]) < cfg.look_range           # neck no longer twisted 0.7 fw
 
 
 def test_status_says_why_the_view_stopped():
@@ -394,6 +394,46 @@ def test_head_is_a_stick_deadband_then_weighted_turn():
     assert v == (0.0, 0.0)
     _, _, v, _ = follow(look, synth.face(nose=(-0.2 * FW, 0)), t0=t)      # ~15 deg lean
     assert 0 < v[0] < cfg.look_speed                 # turning, weighted - not full rate yet
+
+
+def test_beyond_the_valid_yaw_range_the_view_freezes():
+    """Play9: at raw yaw ~-1.1 fw (near-profile) the landmarks themselves whipped (raw
+    pitch swung 0.28 fw in half a second) and the view followed the garbage. Past
+    LOOK_YAW_VALID from the calibration heading the view freezes - the table edge a
+    physical mouse stops at - keeping the stick state, and resumes on return."""
+    look, t = calibrated()
+    *_, v, t = follow(look, synth.face(nose=(-0.5 * FW, 0)), t0=t)   # turning, inside valid range
+    assert v[0] > 0
+    for _ in range(6):                                        # out to near-profile: the filter
+        look.update(synth.face(nose=(-1.1 * FW, 0)), t)       # settles past the valid limit...
+        t += DT
+    defl = list(look.defl)
+    assert look.update(synth.face(nose=(-1.1 * FW, 0)), t) == (0.0, 0.0, 0.0, 0.0)   # ...and freezes
+    assert look.defl == defl                                          # state kept, not chased
+    *_, v, _ = follow(look, synth.face(nose=(-0.5 * FW, 0)), t0=t + DT)
+    assert v[0] > 0                                                   # resumes inside the range
+
+
+def test_returning_to_screen_centre_stops_the_turn_after_a_chase():
+    """After the centre has chased a long turn, bringing the head physically back to the
+    calibration heading must stop the view - not read as a large opposite deflection and
+    spin it backwards (play9 t=113.9: vx flipped to full opposite on return)."""
+    cfg = Config()
+    look, t = calibrated(cfg)
+    *_, v, t = follow(look, synth.face(nose=(-0.7 * FW, 0)), frames=int(3 / DT), t0=t)  # long left... right turn, centre chases
+    assert v[0] > 0 and look.head.neutral[0] > 0.15                      # centre followed the head
+    *_, v, _ = follow(look, synth.face(), frames=6, t0=t)                # head back to screen centre
+    assert v[0] == pytest.approx(0, abs=1)                               # stopped, no unwind spin
+
+
+def test_yaw_eases_off_at_full_pitch():
+    """At full pitch travel (near Minecraft's ±89.89 clamp) yaw becomes spin-around-your-
+    feet; the yaw rate is damped there (gimbal zone), full rate at level pitch."""
+    cfg = Config()
+    look, t = calibrated(cfg)
+    *_, v, _ = follow(look, synth.face(nose=(-0.3 * FW, 0.3 * FW)), t0=t)   # yawed + fully nodded
+    assert look.pitch_pos == pytest.approx(cfg.look_pitch_follow, abs=5)
+    assert 0 < v[0] < 0.5 * cfg.look_speed
 
 
 def test_pitch_measure_ignores_the_yaw_droop():
