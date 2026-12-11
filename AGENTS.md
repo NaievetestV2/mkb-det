@@ -398,6 +398,12 @@ projects before more assumptions, and authorized live mouse/key experiments. Fin
   python-dbus - intended install is the system package; failure mode is a clear
   `GamepadUnavailable` message, never a crash). One BT device per player is structured for
   but separate BlueZ profiles per player may need distinct handling on real adapters.
+  Registration chain verified live on the dev box (BlueZ 5.72): the profile object must be
+  exported (Profile1 stub on a GLib loop thread) BEFORE RegisterProfile, this BlueZ takes a
+  single UUID *string* (signature `osa{sv}` - an array gets UnknownMethod), D-Bus object
+  paths reject hyphens (core dump in dbus-python - sanitize to [A-Za-z0-9_]), and binding
+  HID PSMs 0x11/0x13 needs CAP_NET_RAW on the Python binary (`sudo setcap cap_net_raw+eip
+  $(readlink -f .venv/bin/python)`) - the error message says so when it happens.
 - **DualSense grip mapping** (user redesign after play13: pinky actions retired as hard to
   use): thumbs = sticks; middle-finger extra bend = analogue triggers LT/RT; index extra
   bend = LB/RB; thumb leaves the stick, reaches into a quadrant and retracts (presses

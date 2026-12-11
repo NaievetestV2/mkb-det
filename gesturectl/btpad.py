@@ -122,7 +122,7 @@ def _service_record(name: str, desc: bytes) -> str:
         f'<sequence><uuid value="0x1124"/><uint16 value="0x0100"/></sequence>'
         '</sequence></attribute>'
         '<attribute id="0x0100"><text '
-        f'value="{sax.quoteattr(name)}"/></attribute>'
+        f'value={sax.quoteattr(name)}/></attribute>'
         f'<attribute id="0x0201"><text value="{hexdesc}"/></attribute>'
         '<attribute id="0x0202"><uint16 value="0x0400"/></attribute>'
         '<attribute id="0x0203"><sequence>'
@@ -131,6 +131,21 @@ def _service_record(name: str, desc: bytes) -> str:
         '</sequence></attribute>'
         '<attribute id="0x0204"><uint16 value="0x0001"/></attribute>'
         '</record>')
+
+
+class _ProfileObject:
+    """Exported org.bluez.Profile1 stub: BlueZ refuses registration unless the
+    profile object exists on our bus connection and implements Release()."""
+
+    def __init__(self, bus, path: str) -> None:
+        import dbus.service
+
+        class _Obj(dbus.service.Object):
+            @dbus.service.method("org.bluez.Profile1", in_signature="", out_signature="")
+            def Release(self) -> None:
+                pass
+
+        self._obj = _Obj(bus, path)
 
 
 class BtHidPad:
@@ -144,7 +159,11 @@ class BtHidPad:
         self._ctrl: socket.socket | None = None
         self._intr: socket.socket | None = None
         self._bus = None
-        self._path = f"/org/mkbdet/bthid/{name.replace(' ', '_')}"
+        self._loop = None
+        # D-Bus object paths only allow [A-Za-z0-9_]: a hyphen ("mkb-det") makes
+        # dbus-python abort with an assertion + core dump instead of raising.
+        import re
+        self._path = "/org/mkbdet/bthid/" + re.sub(r"[^A-Za-z0-9_]", "_", name)
         self._register()
         self._listen()
 
@@ -152,6 +171,8 @@ class BtHidPad:
     def _register(self) -> None:
         try:
             import dbus
+            from dbus.mainloop.glib import DBusGMainLoop
+            from gi.repository import GLib
         except Exception as exc:
             raise GamepadUnavailable(
                 "Bluetooth HID needs python-dbus visible to THIS Python: the apt "
@@ -159,15 +180,37 @@ class BtHidPad:
                 "add /usr/lib/python3/dist-packages (a .pth file in the venv's "
                 "site-packages, or PYTHONPATH) - or pip install dbus-python after "
                 f"'sudo apt install libdbus-1-dev'. details: {exc}") from exc
+        DBusGMainLoop(set_as_default=True)
+        bus = dbus.SystemBus()
+        # Export the Profile1 object first (BlueZ validates it), on a GLib loop
+        # thread: dbus.service requires a mainloop-attached connection.
+        ready = threading.Event()
+        holder: dict = {}
+
+        def setup() -> None:
+            try:
+                holder["profile"] = _ProfileObject(bus, self._path)
+            except Exception as exc:                       # pragma: no cover - reported below
+                holder["error"] = exc
+            ready.set()
+
+        self._loop = GLib.MainLoop()
+        threading.Thread(target=self._loop.run, daemon=True).start()
+        threading.Thread(target=setup, daemon=True).start()
+        if not ready.wait(10) or "error" in holder:
+            raise GamepadUnavailable(
+                f"could not export the Bluetooth profile object: {holder.get('error', 'timeout')}")
+        self._profile_obj = holder["profile"]
         try:
-            bus = dbus.SystemBus()
-            manager = bus.get_object("org.bluez", "/org/bluez")
-            profile_manager = dbus.Interface(manager, "org.bluez.ProfileManager1")
             adapter = bus.get_object("org.bluez", "/org/bluez/hci0")
             props = dbus.Interface(adapter, "org.freedesktop.DBus.Properties")
             props.Set("org.bluez.Adapter1", "Powered", dbus.Boolean(True))
             props.Set("org.bluez.Adapter1", "Pairable", dbus.Boolean(True))
             props.Set("org.bluez.Adapter1", "Discoverable", dbus.Boolean(True))
+            manager = bus.get_object("org.bluez", "/org/bluez")
+            profile_manager = dbus.Interface(manager, "org.bluez.ProfileManager1")
+            # NOTE: this BlueZ generation takes ONE UUID string (signature osa{sv}),
+            # not an array - introspect to confirm before “fixing” this.
             profile_manager.RegisterProfile(
                 self._path, HID_UUID,
                 {"Name": self.name, "ServiceRecord": _service_record(self.name, REPORT_DESCRIPTOR),
@@ -182,8 +225,16 @@ class BtHidPad:
     def _listen(self) -> None:
         for psm, is_ctrl in ((_PSM_CONTROL, True), (_PSM_INTERRUPT, False)):
             sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
-            sock.bind(("", psm))
-            sock.listen(1)
+            try:
+                sock.bind(("00:00:00:00:00:00", psm))
+                sock.listen(1)
+            except OSError as exc:
+                sock.close()
+                raise GamepadUnavailable(
+                    f"could not listen on Bluetooth L2CAP PSM 0x{psm:02x} (HID ports are "
+                    "privileged: grant the Python binary CAP_NET_RAW once with "
+                    "'sudo setcap cap_net_raw+eip $(readlink -f .venv/bin/python)'): "
+                    f"{exc}") from exc
             threading.Thread(target=self._accept_loop, args=(sock, is_ctrl), daemon=True).start()
 
     def _accept_loop(self, listen_sock: socket.socket, is_ctrl: bool) -> None:
@@ -236,11 +287,14 @@ class BtHidPad:
                 sock.close()
         if self._bus is not None:
             try:
+                import dbus
                 manager = self._bus.get_object("org.bluez", "/org/bluez")
-                dbus_iface = __import__("dbus").Interface(manager, "org.bluez.ProfileManager1")
+                dbus_iface = dbus.Interface(manager, "org.bluez.ProfileManager1")
                 dbus_iface.UnregisterProfile(self._path)
             except Exception:
                 pass
+        if self._loop is not None:
+            self._loop.quit()
 
 
 class BtHidBackend:
