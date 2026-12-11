@@ -160,6 +160,7 @@ class BtHidPad:
             profile_manager = dbus.Interface(manager, "org.bluez.ProfileManager1")
             adapter = bus.get_object("org.bluez", "/org/bluez/hci0")
             props = dbus.Interface(adapter, "org.freedesktop.DBus.Properties")
+            props.Set("org.bluez.Adapter1", "Powered", dbus.Boolean(True))
             props.Set("org.bluez.Adapter1", "Pairable", dbus.Boolean(True))
             props.Set("org.bluez.Adapter1", "Discoverable", dbus.Boolean(True))
             profile_manager.RegisterProfile(
