@@ -56,6 +56,8 @@ class GamepadUnavailable(RuntimeError):
 
 
 class VGamepadBackend:
+    """One VX360Gamepad per player (created lazily; player 0 eagerly, for `_pad`)."""
+
     def __init__(self) -> None:
         try:
             import vgamepad as vg
@@ -65,48 +67,66 @@ class VGamepadBackend:
                 "(Windows installs the ViGEmBus driver; Linux needs write access to /dev/uinput;"
                 " macOS is not supported)\n"
                 f"details: {exc}") from exc
-        try:
-            self._pad = vg.VX360Gamepad()
-        except Exception as exc:
-            raise GamepadUnavailable(f"could not create the virtual gamepad: {exc}") from exc
         self._vg = vg
-        self._pressed: set[str] = set()
+        self._pads: dict[int, object] = {}
+        self._pressed: dict[int, set[str]] = {}
+        self._pad = self._pad_for(0)
 
-    def update(self, s: PadState) -> None:
+    def _pad_for(self, player: int):
+        pad = self._pads.get(player)
+        if pad is None:
+            try:
+                pad = self._vg.VX360Gamepad()
+            except Exception as exc:
+                raise GamepadUnavailable(f"could not create the virtual gamepad: {exc}") from exc
+            self._pads[player] = pad
+            self._pressed[player] = set()
+        return pad
+
+    def update(self, s: PadState, player: int = 0) -> None:
         s = s.clamped()
-        p = self._pad
+        p = self._pad_for(player)
+        pressed = self._pressed[player]
         p.left_joystick_float(x_value_float=s.lx, y_value_float=-s.ly)
         p.right_joystick_float(x_value_float=s.rx, y_value_float=-s.ry)
         p.left_trigger_float(value_float=s.lt)
         p.right_trigger_float(value_float=s.rt)
         want = {b for b in s.buttons if b in _VG_BUTTON}
-        for b in want - self._pressed:
+        for b in want - pressed:
             p.press_button(button=getattr(self._vg.XUSB_BUTTON, _VG_BUTTON[b]))
-        for b in self._pressed - want:
+        for b in pressed - want:
             p.release_button(button=getattr(self._vg.XUSB_BUTTON, _VG_BUTTON[b]))
-        self._pressed = want
+        self._pressed[player] = want
         p.update()
 
     def reset(self) -> None:
-        self._pad.reset()
-        self._pad.update()
-        self._pressed = set()
+        for player, pad in self._pads.items():
+            pad.reset()
+            pad.update()
+            self._pressed[player] = set()
 
 
 class RecordingGamepad:
-    """Keeps every state (tests, --dry-run). Echoes only when buttons change."""
+    """Keeps every state (tests, --dry-run). Echoes only when buttons change.
+
+    `states` holds player 0's stream (back-compat); `states_by_player` holds everyone's."""
 
     def __init__(self, echo: Callable[[str], None] | None = None) -> None:
         self.states: list[PadState] = []
+        self.states_by_player: dict[int, list[PadState]] = {}
         self._echo = echo
 
-    def update(self, s: PadState) -> None:
+    def update(self, s: PadState, player: int = 0) -> None:
         s = s.clamped()
-        if self._echo and (not self.states or self.states[-1].buttons != s.buttons):
-            self._echo("pad buttons: " + (" ".join(sorted(s.buttons)) or "-"))
-        self.states.append(s)
+        self.states_by_player.setdefault(player, []).append(s)
+        if player == 0:
+            if self._echo and (not self.states or self.states[-1].buttons != s.buttons):
+                self._echo("pad buttons: " + (" ".join(sorted(s.buttons)) or "-"))
+            self.states.append(s)
 
     def reset(self) -> None:
         self.states.append(NEUTRAL)
+        for lst in self.states_by_player.values():
+            lst.append(NEUTRAL)
         if self._echo:
             self._echo("pad reset")

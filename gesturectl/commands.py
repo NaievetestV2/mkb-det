@@ -99,6 +99,7 @@ class MouseUp:
 class PadUpdate:
     """Full virtual-gamepad state for this frame (see gamepad.PadState)."""
     state: object
+    player: int = 0            # which person's pad (multi-person gamepad mode)
 
 
 Command = Union[Move, Click, Press, Release, Scroll, ToggleKeyboard, KeyDown, KeyUp, Tap,

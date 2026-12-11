@@ -299,7 +299,7 @@ class Executor:
         elif isinstance(cmd, PadUpdate):
             if self.gamepad is None:
                 raise RuntimeError("PadUpdate without a gamepad backend")
-            self.gamepad.update(cmd.state)
+            self.gamepad.update(cmd.state, player=cmd.player)
             self.pad_active = True
         else:
             raise TypeError(f"unknown command {cmd!r}")

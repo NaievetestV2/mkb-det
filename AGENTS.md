@@ -375,6 +375,28 @@ projects before more assumptions, and authorized live mouse/key experiments. Fin
 - pynput `mouse.Controller.move(dx,dy)` verified relative (position += delta) - backend
   semantics were never the warp source.
 
+### Multi-person gamepad + Bluetooth HID pads (user-requested)
+
+- **Multi-person**: `gamepad_players` (1-4, default 1 = unchanged behaviour). The detector
+  asks MediaPipe for that many faces and 2x hands (verified: `num_hands=8` creates fine);
+  `AirObservation` gained `faces` (biggest first), `hands_all`, `world_all` alongside the
+  legacy primary face/hands. `assign_players` keeps player 0 (closest) on the legacy
+  HandSides path, then greedily gives each extra face the nearest unassigned hand per side
+  of their nose. Each player has a PadHand pair and emits `PadUpdate(state, player=i)`
+  (`PadUpdate.player` added, default 0); `VGamepadBackend`/`RecordingGamepad` keep one
+  device/stream per player (player 0's `_pad`/`.states` preserved for back-compat).
+  Recordings still store only the primary person (multi replay is single-player).
+- **Bluetooth HID** (`gesturectl/btpad.py`, `gamepad_output: "bluetooth"`, Linux/BlueZ only):
+  the PC registers an HID profile with bluetoothd (dbus) advertising a standard HID gamepad
+  ("mkb-det Pad N" per player) and serves HIDP L2CAP control/interrupt channels; phones
+  pair from their own Bluetooth settings - Android hosts generic HID gamepads, iOS accepts
+  Bluetooth controllers - so no phone app is needed. Wire format is a 9-byte report
+  (buttons/hat/axes/triggers) with a matching descriptor; the encoder is unit-tested, the
+  transport is **experimental and unverified on hardware** (this dev box's venv lacks
+  python-dbus - intended install is the system package; failure mode is a clear
+  `GamepadUnavailable` message, never a crash). One BT device per player is structured for
+  but separate BlueZ profiles per player may need distinct handling on real adapters.
+
 ### Diagnostics toolkit
 
 - `python main.py game --record FILE` → JSONL landmarks only (t, size, face, hands,

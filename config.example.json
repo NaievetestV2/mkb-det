@@ -6,5 +6,7 @@
   "hold_toggle": 1.0,
   "hold_drag": 0.6,
   "gain": 6.0,
-  "stable_frames": 2
+  "stable_frames": 2,
+  "gamepad_players": 1,
+  "gamepad_output": "virtual"
 }

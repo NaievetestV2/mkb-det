@@ -97,6 +97,9 @@ class AirObservation:
     face: list[Point] | None = None
     hands: dict[str, list[Point]] = field(default_factory=dict)   # "left"/"right": the user's own hands
     world: dict[str, list[Point3]] = field(default_factory=dict)  # same hands, metric 3D (may be empty)
+    faces: list[list[Point]] = field(default_factory=list)        # ALL faces, biggest (closest) first
+    hands_all: list[list[Point]] = field(default_factory=list)    # ALL hands, detector order
+    world_all: list[list[Point3] | None] = field(default_factory=list)  # parallel to hands_all
 
     def all_points(self) -> list[Point]:
         pts: list[Point] = list(self.face or [])
@@ -310,27 +313,33 @@ class FaceRegion:
 
 
 class AirDetector:
-    """Two hands (with handedness) and one face per frame, for air mode."""
+    """Two hands (with handedness) and one face per frame, for air mode.
+
+    With num_people > 1 (gamepad mode), the landmarker is asked for that many
+    faces and 2x hands, and the observation also carries faces/hands_all for
+    per-person assignment in GamepadControl; face/hands still name the closest
+    person's, so every other mode is unchanged."""
 
     mode = "air"
 
     def __init__(self, models_dir: str | Path = "models", swap_hands: bool = False,
-                 zoom: bool = True):
+                 zoom: bool = True, num_people: int = 1):
         import mediapipe as mp
         from mediapipe.tasks.python import BaseOptions, vision
 
         self._mp = mp
         self.swap_hands = swap_hands
+        self.num_people = max(1, num_people)
         self.sides = HandSides(swap_hands)
         self.region = SearchRegion() if zoom else None
         self.face_region = FaceRegion() if zoom else None
         self._hands = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(model_path("hand", models_dir))),
-            running_mode=vision.RunningMode.VIDEO, num_hands=2))
+            running_mode=vision.RunningMode.VIDEO, num_hands=2 * self.num_people))
         try:
             self._face = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
                 base_options=BaseOptions(model_asset_path=str(model_path("face", models_dir))),
-                running_mode=vision.RunningMode.VIDEO, num_faces=3))   # pick_face() keeps the user's
+                running_mode=vision.RunningMode.VIDEO, num_faces=max(3, self.num_people)))   # pick_face() keeps the user's
         except Exception:
             self._hands.close()
             raise
@@ -349,8 +358,10 @@ class AirDetector:
         fsub = rgb if fbox is None else np.ascontiguousarray(rgb[fy0:fy1, fx0:fx1])
         face_res = self._face.detect_for_video(
             self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=fsub), ms)
-        face = pick_face([[(fx0 + lm.x * (fx1 - fx0), fy0 + lm.y * (fy1 - fy0))
-                           for lm in f] for f in face_res.face_landmarks])
+        faces = sorted(([(fx0 + lm.x * (fx1 - fx0), fy0 + lm.y * (fy1 - fy0))
+                         for lm in f] for f in face_res.face_landmarks),
+                       key=face_width, reverse=True)   # closest first (pick_face keeps [0])
+        face = faces[0] if faces else None
         if self.face_region:
             self.face_region.update(face, (w, h))
         box = self.region.update(face, (w, h)) if self.region else None
@@ -362,7 +373,11 @@ class AirDetector:
         found = [(handed[0].category_name, [(x0 + lm.x * cw, y0 + lm.y * ch) for lm in marks])
                  for marks, handed in zip(res.hand_landmarks, res.handedness)]
         worlds = [[(lm.x, lm.y, lm.z) for lm in wl] for wl in res.hand_world_landmarks]
-        return _observation(face, found, worlds, self.sides)
+        obs = _observation(face, found, worlds, self.sides)
+        obs.faces = faces
+        obs.hands_all = [pts for _, pts in found]
+        obs.world_all = list(worlds) + [None] * (len(found) - len(worlds))
+        return obs
 
     def close(self) -> None:
         for name in ("_hands", "_face"):
@@ -443,9 +458,10 @@ class CvAirDetector:
     mode = "air"
 
     def __init__(self, models_dir: str | Path = "models", swap_hands: bool = False,
-                 zoom: bool = True):
+                 zoom: bool = True, num_people: int = 1):
         from .cv_landmarks import FaceTracker, HandTracker
         self.swap_hands = swap_hands
+        self.num_people = max(1, num_people)   # OpenCV backend tracks one face; multi is MediaPipe-only
         self.sides = HandSides(swap_hands)
         self.region = SearchRegion() if zoom else None
         self.face_region = FaceRegion() if zoom else None
@@ -466,7 +482,11 @@ class CvAirDetector:
         found = [(hd.label, [tuple(map(float, p)) for p in hd.points]) for hd in hands]
         worlds = [[tuple(map(float, p)) for p in hd.world] if hd.world is not None else None
                   for hd in hands]
-        return _observation(face, found, worlds, self.sides)
+        obs = _observation(face, found, worlds, self.sides)
+        obs.faces = [face] if face else []
+        obs.hands_all = [pts for _, pts in found]
+        obs.world_all = list(worlds) + [None] * (len(found) - len(worlds))
+        return obs
 
     def close(self) -> None:
         pass
@@ -479,9 +499,9 @@ class CvAirDetector:
 
 
 def make_detector(mode: str, models_dir: str | Path = "models", backend: str = "auto",
-                  swap_hands: bool = False):
+                  swap_hands: bool = False, num_people: int = 1):
     """The right detector for the mode ('hand', 'face' or a two-hand mode) and CPU."""
     two_hands = mode in ("air", "game", "gamepad")
     if choose_backend(backend) == "opencv":
-        return CvAirDetector(models_dir, swap_hands) if two_hands else CvLandmarkDetector(mode, models_dir)
-    return AirDetector(models_dir, swap_hands) if two_hands else LandmarkDetector(mode, models_dir)
+        return CvAirDetector(models_dir, swap_hands, num_people=num_people) if two_hands else CvLandmarkDetector(mode, models_dir)
+    return AirDetector(models_dir, swap_hands, num_people=num_people) if two_hands else LandmarkDetector(mode, models_dir)

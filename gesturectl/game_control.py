@@ -609,41 +609,98 @@ class PadHand:
             self.buttons.add(self.fingers["index"])
 
 
+def assign_players(obs: AirObservation, n: int) -> list[tuple]:
+    """Per-player (left, right, left_world, right_world) hand assignments for n people.
+
+    Player 0 is the closest person and always uses the primary face/hands exactly as the
+    single-player path did. Extra players are grouped per frame: for each extra face
+    (biggest first), the nearest still-unassigned hand on each side of their nose
+    (image-right of the nose = their left hand, camera never mirrored)."""
+    out: list[tuple] = [(obs.hands.get("left"), obs.hands.get("right"),
+                         obs.world.get("left"), obs.world.get("right"))]
+    if n <= 1:
+        return out
+    faces = obs.faces or ([obs.face] if obs.face else [])
+    remaining = [j for j, pts in enumerate(obs.hands_all)
+                 if pts != obs.hands.get("left") and pts != obs.hands.get("right")]
+    for i in range(1, n):
+        if i >= len(faces) or not remaining:
+            out.append((None, None, None, None))
+            continue
+        nose = faces[i][1]
+        chosen: dict[str, int] = {}
+        for side in ("left", "right"):
+            cands = [j for j in remaining
+                     if (palm_centre(obs.hands_all[j])[0] > nose[0]) == (side == "left")]
+            if cands:
+                j = min(cands, key=lambda j: math.dist(palm_centre(obs.hands_all[j]), nose))
+                chosen[side] = j
+                remaining.remove(j)
+        def pick(side):
+            j = chosen.get(side)
+            if j is None:
+                return None, None
+            w = obs.world_all[j] if j < len(obs.world_all) else None
+            return obs.hands_all[j], w
+        left, left_w = pick("left")
+        right, right_w = pick("right")
+        out.append((left, right, left_w, right_w))
+    return out
+
+
 class GamepadControl:
-    """Virtual Xbox 360 pad output: one PadUpdate per frame."""
+    """Virtual Xbox 360 pad output: one PadUpdate per frame per player.
+
+    With cfg.gamepad_players > 1 (default 1) each detected person gets their own
+    PadHand pair (offset from the primary player, assigned per frame by proximity
+    to their face - see assign_players) and their own virtual pad."""
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        self.left = PadHand(cfg, cfg.pad_left_fingers)
-        self.right = PadHand(cfg, cfg.pad_right_fingers)
-        self.state = NEUTRAL
+        self.players = [(PadHand(cfg, cfg.pad_left_fingers),
+                         PadHand(cfg, cfg.pad_right_fingers))
+                        for _ in range(cfg.gamepad_players)]
+        self.left, self.right = self.players[0]      # player 0 (back-compat)
+        self.states = [NEUTRAL] * len(self.players)
+        self.state = NEUTRAL                          # player 0's state
 
     @property
     def gesture(self) -> str:
         return f"left {self.left.pose.pose or '-'} | right {self.right.pose.pose or '-'}"
 
     def recalibrate(self) -> None:
-        self.left.recalibrate()
-        self.right.recalibrate()
+        for left, right in self.players:
+            left.recalibrate()
+            right.recalibrate()
 
     def update(self, obs: AirObservation | None, size: tuple[int, int], t: float) -> list[Command]:
         obs = obs or AirObservation()
-        self.left.update(obs.hands.get("left"), obs.world.get("left"))
-        self.right.update(obs.hands.get("right"), obs.world.get("right"))
-        self.state = PadState(*self.left.stick, *self.right.stick,
-                              frozenset(self.left.buttons | self.right.buttons),
-                              lt=self.left.trigger, rt=self.right.trigger)
-        return [PadUpdate(self.state)]
+        out: list[Command] = []
+        for i, (hands, (left, right)) in enumerate(zip(assign_players(obs, len(self.players)),
+                                                       self.players)):
+            lh, rh, lw, rw = hands
+            left.update(lh, lw)
+            right.update(rh, rw)
+            st = PadState(*left.stick, *right.stick,
+                          frozenset(left.buttons | right.buttons),
+                          lt=left.trigger, rt=right.trigger)
+            self.states[i] = st
+            out.append(PadUpdate(st, player=i))
+        self.state = self.states[0]
+        return out
 
     def finish(self) -> list[Command]:
-        for h in (self.left, self.right):
-            h.pose.reset()
+        for left, right in self.players:
+            left.pose.reset()
+            right.pose.reset()
+        self.states = [NEUTRAL] * len(self.players)
         self.state = NEUTRAL
-        return [PadUpdate(NEUTRAL)]
+        return [PadUpdate(NEUTRAL, player=i) for i in range(len(self.players))]
 
     def status(self) -> list[str]:
         s = self.state
-        cal = [n for n, h in (("left", self.left), ("right", self.right)) if h.rest is None]
+        cal = [f"P{i + 1} {n}" for i, (l, r) in enumerate(self.players)
+               for n, h in (("left", l), ("right", r)) if h.rest is None]
 
         def th(h: PadHand) -> str:               # raw thumb: shows whether it is seen moving
             return "-" if h.thumb_raw is None else f"{h.thumb_raw[0]:+.2f},{h.thumb_raw[1]:+.2f}"
@@ -652,6 +709,13 @@ class GamepadControl:
                  f"R ({s.rx:+.2f},{s.ry:+.2f}) thumb {th(self.right)}   "
                  f"LT {s.lt:.2f}  RT {s.rt:.2f}",
                  "BUTTONS: " + (" ".join(sorted(s.buttons)) or "-")]
+        for i in range(1, len(self.players)):
+            left, right = self.players[i]
+            st = self.states[i]
+            lines.append(f"P{i + 1}: L ({st.lx:+.2f},{st.ly:+.2f}) thumb {th(left)}   "
+                         f"R ({st.rx:+.2f},{st.ry:+.2f}) thumb {th(right)}   "
+                         f"LT {st.lt:.2f}  RT {st.rt:.2f}   "
+                         + (" ".join(sorted(st.buttons)) or "-"))
         if cal:
             lines.insert(0, "CALIBRATING " + " + ".join(cal)
                          + " hand: hold the imaginary controller still, thumbs resting")

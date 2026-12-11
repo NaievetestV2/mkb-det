@@ -107,7 +107,13 @@ def main(argv=None) -> int:
     if args.mode == "gamepad":
         from gesturectl.gamepad import GamepadUnavailable, RecordingGamepad, VGamepadBackend
         try:
-            gamepad = RecordingGamepad(echo=print) if args.dry_run else VGamepadBackend()
+            if args.dry_run:
+                gamepad = RecordingGamepad(echo=print)
+            elif cfg.gamepad_output == "bluetooth":
+                from gesturectl.btpad import BtHidBackend
+                gamepad = BtHidBackend()      # devices register lazily on first update
+            else:
+                gamepad = VGamepadBackend()
         except GamepadUnavailable as exc:
             print(exc, file=sys.stderr)
             return 2
@@ -115,7 +121,8 @@ def main(argv=None) -> int:
     if backend_name == "opencv":
         print("landmarks: OpenCV backend (this CPU has no AVX, or --backend opencv)")
     try:
-        detector = make_detector(args.mode, args.models, backend_name, cfg.swap_hands)
+        detector = make_detector(args.mode, args.models, backend_name, cfg.swap_hands,
+                                 num_people=cfg.gamepad_players if args.mode == "gamepad" else 1)
     except ModelMissingError as exc:
         print(exc, file=sys.stderr)
         return 2

@@ -16,7 +16,7 @@ from gesturectl.commands import (KeyDown, KeyUp, LookVelocity, MouseDown, MouseU
 from gesturectl.config import Config
 from gesturectl.detector import AirObservation
 from gesturectl.game_control import (HeadLook, GameControl, GamepadControl, PoseAction,
-                                     LOOK_FACE_GAP, stick_vector)
+                                     LOOK_FACE_GAP, assign_players, stick_vector)
 from gesturectl.gamepad import NEUTRAL, PadState, RecordingGamepad
 from gesturectl.head import head_angles
 from gesturectl.hotkeys import GlobalHotkeys
@@ -106,6 +106,8 @@ def test_parse_fingers(fingers, ok):
 @pytest.mark.parametrize("bad", [{"walk_keys": "wasdx"}, {"walk_keys": "w a "}, {"sprint_key": "hyper"},
                                  {"look_deadzone": 0.2, "look_range": 0.1},
                                  {"look_deadzone": 0.9}, {"look_deadzone_y": 0.5},
+                                 {"gamepad_players": 0}, {"gamepad_players": 5},
+                                 {"gamepad_output": "wifi"},
                                  {"look_recenter": 0.1},
                                  {"walk_deadzone": 1.5}, {"game_left_poses": {"open": "pad:a"}},
                                  {"pad_right_fingers": {"thumb": "a"}}, {"look_invert_y": 1},
@@ -887,6 +889,95 @@ def test_vgamepad_missing_gives_clear_error(monkeypatch):
     monkeypatch.setitem(sys.modules, "vgamepad", None)          # import fails
     with pytest.raises(GamepadUnavailable, match="pip install vgamepad"):
         VGamepadBackend()
+
+
+def test_multiplayer_assignment_groups_hands_by_face_and_side():
+    """Two people in frame: player 2's hands are the ones near player 2's face, left/right
+    by side of their nose (image-right = their left); player 0 keeps the primary hands."""
+    def blob(x, y):
+        return [(float(x), float(y))] * 21
+    f1 = synth.face()
+    f2 = [(x + 400, y) for x, y in synth.face()]
+    h1l, h1r, h2l, h2r = blob(390, 300), blob(250, 300), blob(790, 300), blob(650, 300)
+    obs = AirObservation(face=f1, hands={"left": h1l, "right": h1r},
+                         faces=[f1, f2], hands_all=[h1l, h1r, h2l, h2r])
+    got = assign_players(obs, 2)
+    assert got[0][0] is h1l and got[0][1] is h1r
+    assert got[1][0] is h2l and got[1][1] is h2r
+    assert assign_players(obs, 1)[0][0] is h1l          # default 1: legacy path untouched
+
+
+def test_gamepad_two_players_each_get_their_own_pad():
+    """cfg.gamepad_players=2: each person's thumbs drive their own PadUpdate(player=i)."""
+    d = pad(gamepad_players=2)
+    f2 = [(x + 400, y) for x, y in synth.face()]
+    def shifted(pts):
+        return [(x + 400, y) for x, y in pts]
+    p1l, p1r = grip(), grip()
+    def shifted(pts, dx=0):
+        return [(x + 400 + dx, y) for x, y in pts]
+    p2l, p2r = shifted(grip(), 60), shifted(grip(), -60)
+    w1l, w1r, w2l, w2r = to3d(p1l), to3d(p1r), to3d(p2l), to3d(p2r)
+    obs = AirObservation(face=synth.face(), hands={"left": p1l, "right": p1r},
+                         world={"left": w1l, "right": w1r},
+                         faces=[synth.face(), f2], hands_all=[p1l, p1r, p2l, p2r],
+                         world_all=[w1l, w1r, w2l, w2r])
+    for _ in range(10):
+        d.c.update(obs, synth.SIZE, d.t)
+        d.t += DT
+    p2r_moved = shifted(grip(thumb=(0.12, 0)), -60)
+    obs2 = AirObservation(face=synth.face(), hands={"left": p1l, "right": p1r},
+                          world={"left": w1l, "right": w1r},
+                          faces=[synth.face(), f2],
+                          hands_all=[p1l, p1r, p2l, p2r_moved],
+                          world_all=[w1l, w1r, w2l, to3d(p2r_moved)])
+    out = d.c.update(obs2, synth.SIZE, d.t)
+    pads = [c for c in out if isinstance(c, PadUpdate)]
+    assert [c.player for c in pads] == [0, 1]
+    assert pads[0].state == NEUTRAL and pads[1].state.rx > 0.3
+
+
+def test_recording_gamepad_keeps_players_separate():
+    from gesturectl.gamepad import RecordingGamepad
+    g = RecordingGamepad()
+    g.update(PadState(lx=0.5), player=1)
+    assert g.states == [] and g.states_by_player[1][-1].lx == 0.5
+    g.update(PadState(buttons=frozenset({"a"})))
+    assert g.states[-1].buttons == frozenset({"a"})
+
+
+def test_vgamepad_backend_one_device_per_player(monkeypatch):
+    made = []
+    class Fake:
+        def __init__(self):
+            self.calls = []
+            made.append(self)
+        def __getattr__(self, name):
+            return lambda **kw: self.calls.append((name, kw))
+    buttons = types.SimpleNamespace(**{n: n for n in (
+        "XUSB_GAMEPAD_A", "XUSB_GAMEPAD_B", "XUSB_GAMEPAD_X", "XUSB_GAMEPAD_Y",
+        "XUSB_GAMEPAD_LEFT_SHOULDER", "XUSB_GAMEPAD_RIGHT_SHOULDER", "XUSB_GAMEPAD_LEFT_THUMB",
+        "XUSB_GAMEPAD_RIGHT_THUMB", "XUSB_GAMEPAD_BACK", "XUSB_GAMEPAD_START",
+        "XUSB_GAMEPAD_GUIDE", "XUSB_GAMEPAD_DPAD_UP", "XUSB_GAMEPAD_DPAD_DOWN",
+        "XUSB_GAMEPAD_DPAD_LEFT", "XUSB_GAMEPAD_DPAD_RIGHT")})
+    monkeypatch.setitem(sys.modules, "vgamepad",
+                        types.SimpleNamespace(XUSB_BUTTON=buttons, VX360Gamepad=Fake))
+    from gesturectl.gamepad import VGamepadBackend
+    be = VGamepadBackend()
+    be.update(PadState(lx=0.5), player=1)
+    assert len(made) == 2 and made[1] is be._pads[1]
+    assert ("left_joystick_float", {"x_value_float": 0.5, "y_value_float": 0.0}) in made[1].calls
+    assert made[0].calls == []                        # player 1 did not touch player 0's pad
+
+
+def test_bluetooth_hid_report_encoding():
+    from gesturectl.btpad import REPORT_DESCRIPTOR, encode_report
+    assert encode_report(NEUTRAL) == bytes((0, 0, 8, 128, 128, 128, 128, 0, 0))
+    r = encode_report(PadState(lx=1.0, ly=-1.0, buttons=frozenset({"a", "start", "ls", "up", "right", "lt"})))
+    assert r[0] == 0b10000001 and r[1] & 0b001 == 0b001 and r[2] == 1     # A+Start, LS, hat up-right
+    assert r[3] == 255 and r[4] == 0 and r[7] == 255                     # axes clamped, lt button = full
+    assert REPORT_DESCRIPTOR[:6] == bytes((0x05, 0x01, 0x09, 0x05, 0xA1, 0x01))
+    assert REPORT_DESCRIPTOR[-1] == 0xC0
 
 
 def test_recording_gamepad_echoes_button_changes_only():

@@ -1,0 +1,258 @@
+"""Bluetooth HID gamepad output: this PC advertises a standard Bluetooth HID
+gamepad that phones/tablets pair with (Android hosts generic HID gamepads;
+iOS accepts Bluetooth controllers since iOS 13), so gesture gamepad mode can
+drive phone games - no app on the phone needed.
+
+Experimental (Linux + BlueZ only): registers an HID profile with bluetoothd
+via D-Bus and serves the two HIDP L2CAP channels (control 0x11, interrupt
+0x13) from this process. Pair from the phone's Bluetooth settings while the
+adapter is discoverable (we set Discoverable/Pairable on start). One device
+per player; re-pairing after a restart is the phone's normal flow.
+
+The wire format is a plain 9-byte HID report (no report ID):
+[buttons A B X Y LB RB Back Start][LS RS Guide +pad][hat][LX][LY][RX][RY][LT][RT]
+"""
+from __future__ import annotations
+
+import math
+import socket
+import threading
+import xml.sax.saxutils as sax
+
+from .gamepad import NEUTRAL, GamepadUnavailable, PadState
+
+HID_UUID = "00001124-0000-1000-8000-00805F9B34FB"
+_PSM_CONTROL, _PSM_INTERRUPT = 0x11, 0x13
+
+_BUTTON_BITS = ("a", "b", "x", "y", "lb", "rb", "back", "start")
+_BUTTON_BITS_1 = ("ls", "rs", "guide")
+_HAT = {(0, -1): 0, (1, -1): 1, (1, 0): 2, (1, 1): 3, (0, 1): 4, (-1, 1): 5,
+        (-1, 0): 6, (-1, -1): 7}   # (dx, dy) with dy down-positive -> HID hat (0=up, clockwise)
+
+
+def _axis(v: float) -> int:
+    return max(0, min(255, round((max(-1.0, min(1.0, v)) + 1.0) * 127.5)))
+
+
+def encode_report(state: PadState) -> bytes:
+    """PadState -> the 9-byte HID report defined by REPORT_DESCRIPTOR."""
+    s = state.clamped()
+    b0 = sum(1 << i for i, name in enumerate(_BUTTON_BITS) if name in s.buttons)
+    b1 = sum(1 << i for i, name in enumerate(_BUTTON_BITS_1) if name in s.buttons)
+    dx = ("right" in s.buttons) - ("left" in s.buttons)
+    dy = ("down" in s.buttons) - ("up" in s.buttons)
+    hat = _HAT.get((dx, dy), 8)
+    return bytes((b0, b1, hat, _axis(s.lx), _axis(s.ly), _axis(s.rx), _axis(s.ry),
+                  round(s.lt * 255), round(s.rt * 255)))
+
+
+def _descriptor() -> bytes:
+    """Standard HID gamepad descriptor matching encode_report's layout."""
+    out: list[int] = []
+
+    def item(tag: int, value: int) -> None:
+        out.extend((tag, value & 0xFF, (value >> 8) & 0xFF) if tag in (0x26, 0x46) else (tag, value & 0xFF))
+
+    def usage_page(page: int) -> None:
+        item(0x05, page)
+
+    def usage(u: int) -> None:
+        item(0x09, u)
+
+    def report(size: int, count: int) -> None:
+        item(0x75, size)
+        item(0x95, count)
+
+    def logical(lo: int, hi: int) -> None:
+        item(0x15, lo if lo >= 0 else 256 + lo)
+        item(0x26, hi)
+
+    def inp(kind: int) -> None:
+        item(0x81, kind)
+
+    usage_page(0x01)          # Generic Desktop
+    usage(0x05)               # Gamepad
+    out.extend((0xA1, 0x01))  # Collection (Application)
+    usage_page(0x09)          # Button
+    item(0x19, 1)             # Usage Minimum 1
+    item(0x29, 8)             # Usage Maximum 8
+    logical(0, 1)
+    report(1, 8)
+    inp(0x02)                 # Input (Data,Var,Abs)  -> byte 0
+    item(0x19, 9)
+    item(0x29, 11)
+    report(1, 3)
+    inp(0x02)                 # Input -> byte 1 low bits
+    report(1, 5)
+    inp(0x03)                 # Input (Const,Var,Abs) padding
+    usage_page(0x01)
+    usage(0x39)               # Hat Switch
+    logical(0, 7)
+    report(4, 1)
+    inp(0x02)                 # Input -> hat nibble
+    report(4, 1)
+    inp(0x03)                 # padding
+    for u in (0x30, 0x31, 0x33, 0x34):   # X, Y, Rx, Ry
+        usage(u)
+    logical(0, 255)
+    report(8, 4)
+    inp(0x02)                 # Input -> 4 axis bytes
+    for u in (0x32, 0x35):    # Z, Rz (triggers)
+        usage(u)
+    report(8, 2)
+    inp(0x02)                 # Input -> trigger bytes
+    out.append(0xC0)          # End Collection
+    return bytes(out)
+
+
+REPORT_DESCRIPTOR = _descriptor()
+
+
+def _service_record(name: str, desc: bytes) -> str:
+    hexdesc = "".join(f"{b:02x}" for b in desc)
+    return (
+        '<?xml version="1.0" encoding="UTF-8" ?>'
+        '<record><attribute id="0x0001"><sequence>'
+        '<uuid value="0x1124"/></sequence></attribute>'
+        '<attribute id="0x0004"><sequence>'
+        '<sequence><uuid value="0x0100"/><uint16 value="0x0011"/></sequence>'
+        '<sequence><uuid value="0x0011"/><uint16 value="0x0011"/></sequence>'
+        '</sequence></attribute>'
+        '<attribute id="0x0009"><sequence>'
+        f'<sequence><uuid value="0x1124"/><uint16 value="0x0100"/></sequence>'
+        '</sequence></attribute>'
+        '<attribute id="0x0100"><text '
+        f'value="{sax.quoteattr(name)}"/></attribute>'
+        f'<attribute id="0x0201"><text value="{hexdesc}"/></attribute>'
+        '<attribute id="0x0202"><uint16 value="0x0400"/></attribute>'
+        '<attribute id="0x0203"><sequence>'
+        '<sequence><uuid value="0x0011"/><uint16 value="0x0011"/></sequence>'
+        '<sequence><uuid value="0x0013"/><uint16 value="0x0013"/></sequence>'
+        '</sequence></attribute>'
+        '<attribute id="0x0204"><uint16 value="0x0001"/></attribute>'
+        '</record>')
+
+
+class BtHidPad:
+    """One Bluetooth HID gamepad device (per player). Linux/BlueZ only."""
+
+    def __init__(self, name: str = "mkb-det Pad") -> None:
+        if not hasattr(socket, "AF_BLUETOOTH"):
+            raise GamepadUnavailable("Bluetooth HID needs Linux with BlueZ (AF_BLUETOOTH missing)")
+        self.name = name
+        self._lock = threading.Lock()
+        self._ctrl: socket.socket | None = None
+        self._intr: socket.socket | None = None
+        self._bus = None
+        self._path = f"/org/mkbdet/bthid/{name.replace(' ', '_')}"
+        self._register()
+        self._listen()
+
+    # -- BlueZ profile -----------------------------------------------------
+    def _register(self) -> None:
+        try:
+            import dbus
+        except Exception as exc:
+            raise GamepadUnavailable(f"Bluetooth HID needs python-dbus: {exc}") from exc
+        try:
+            bus = dbus.SystemBus()
+            manager = bus.get_object("org.bluez", "/org/bluez")
+            profile_manager = dbus.Interface(manager, "org.bluez.ProfileManager1")
+            adapter = bus.get_object("org.bluez", "/org/bluez/hci0")
+            props = dbus.Interface(adapter, "org.freedesktop.DBus.Properties")
+            props.Set("org.bluez.Adapter1", "Pairable", dbus.Boolean(True))
+            props.Set("org.bluez.Adapter1", "Discoverable", dbus.Boolean(True))
+            profile_manager.RegisterProfile(
+                self._path, HID_UUID,
+                {"Name": self.name, "ServiceRecord": _service_record(self.name, REPORT_DESCRIPTOR),
+                 "AutoConnect": dbus.Boolean(True)})
+            self._bus = bus
+        except Exception as exc:
+            raise GamepadUnavailable(
+                "could not register the Bluetooth HID profile (needs BlueZ running; "
+                f"pair this PC from your phone's Bluetooth settings): {exc}") from exc
+
+    # -- L2CAP channels ------------------------------------------------------
+    def _listen(self) -> None:
+        for psm, is_ctrl in ((_PSM_CONTROL, True), (_PSM_INTERRUPT, False)):
+            sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
+            sock.bind(("", psm))
+            sock.listen(1)
+            threading.Thread(target=self._accept_loop, args=(sock, is_ctrl), daemon=True).start()
+
+    def _accept_loop(self, listen_sock: socket.socket, is_ctrl: bool) -> None:
+        while True:
+            try:
+                conn, _ = listen_sock.accept()
+            except OSError:
+                return
+            with self._lock:
+                if is_ctrl:
+                    self._ctrl = conn
+                else:
+                    self._intr = conn
+            threading.Thread(target=self._serve, args=(conn, is_ctrl), daemon=True).start()
+
+    def _serve(self, conn: socket.socket, is_ctrl: bool) -> None:
+        try:
+            while conn.recv(64):
+                if is_ctrl:
+                    conn.sendall(b"\x00")          # HIDP handshake: success
+        except OSError:
+            pass
+        finally:
+            with self._lock:
+                if is_ctrl and self._ctrl is conn:
+                    self._ctrl = None
+                if not is_ctrl and self._intr is conn:
+                    self._intr = None
+            conn.close()
+
+    # -- output ---------------------------------------------------------------
+    def update(self, s: PadState) -> None:
+        with self._lock:
+            sock = self._intr
+        if sock is None:
+            return                                    # nobody paired yet: drop silently
+        try:
+            sock.sendall(b"\xa1" + encode_report(s))
+        except OSError:
+            with self._lock:
+                if self._intr is sock:
+                    self._intr = None
+
+    def reset(self) -> None:
+        self.update(NEUTRAL)
+
+    def close(self) -> None:
+        for sock in (self._ctrl, self._intr):
+            if sock is not None:
+                sock.close()
+        if self._bus is not None:
+            try:
+                manager = self._bus.get_object("org.bluez", "/org/bluez")
+                dbus_iface = __import__("dbus").Interface(manager, "org.bluez.ProfileManager1")
+                dbus_iface.UnregisterProfile(self._path)
+            except Exception:
+                pass
+
+
+class BtHidBackend:
+    """Gamepad backend speaking Bluetooth HID; one device per player."""
+
+    def __init__(self) -> None:
+        self._pads: dict[int, BtHidPad] = {}
+
+    def _pad(self, player: int) -> BtHidPad:
+        pad = self._pads.get(player)
+        if pad is None:
+            pad = BtHidPad(f"mkb-det Pad {player + 1}")
+            self._pads[player] = pad
+        return pad
+
+    def update(self, s: PadState, player: int = 0) -> None:
+        self._pad(player).update(s)
+
+    def reset(self) -> None:
+        for pad in self._pads.values():
+            pad.reset()
