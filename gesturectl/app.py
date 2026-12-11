@@ -31,7 +31,7 @@ class App:
     def __init__(self, mode: str, cfg: Config, backend: Backend, camera: Camera,
                  detector: LandmarkDetector, preview: bool = True, log=print, control=None,
                  gamepad=None, global_hotkeys: bool = False,
-                 startup_countdown: float = RECAL_COUNTDOWN):
+                 startup_countdown: float = RECAL_COUNTDOWN, gamepad_players: int = 1):
         self.cfg, self.camera, self.detector, self.log = cfg, camera, detector, log
         self.root = tk.Tk()
         self.root.title(f"Gesture Control - {mode} mode  (Esc quit, P pause"
@@ -43,7 +43,8 @@ class App:
         executor = Executor(backend, screen, cfg, on_toggle_keyboard=self.keyboard.toggle,
                             gamepad=gamepad)
         self.pipeline = Pipeline(mode, detector, executor, cfg, control=control,
-                                 startup_countdown=startup_countdown)
+                                 startup_countdown=startup_countdown,
+                                 gamepad_players=gamepad_players)
         self.preview = preview
         self.label = tk.Label(self.root, bg="black")
         if preview:

@@ -106,8 +106,6 @@ def test_parse_fingers(fingers, ok):
 @pytest.mark.parametrize("bad", [{"walk_keys": "wasdx"}, {"walk_keys": "w a "}, {"sprint_key": "hyper"},
                                  {"look_deadzone": 0.2, "look_range": 0.1},
                                  {"look_deadzone": 0.9}, {"look_deadzone_y": 0.5},
-                                 {"gamepad_players": 0}, {"gamepad_players": 5},
-                                 {"gamepad_output": "wifi"},
                                  {"look_recenter": 0.1},
                                  {"walk_deadzone": 1.5}, {"game_left_poses": {"open": "pad:a"}},
                                  {"pad_right_fingers": {"thumb": "a"}}, {"look_invert_y": 1},
@@ -742,7 +740,8 @@ def test_pump_thread_moves_and_stops():
 
 # --- gamepad mode: imaginary controller ----------------------------------------------------
 def pad(**cfg):
-    return Driver(GamepadControl(Config(**cfg)), world=True)
+    players = cfg.pop("players", 1)
+    return Driver(GamepadControl(Config(**cfg), players=players), world=True)
 
 
 def last_state(d):
@@ -773,17 +772,32 @@ def test_gamepad_small_thumb_wobble_is_ignored():
     assert (last_state(d).lx, last_state(d).ly) == (0.0, 0.0)
 
 
-def test_gamepad_index_bend_is_trigger_and_straightening_is_bumper():
-    d = pad().frame(left=grip(index="straight"), right=grip(), n=10)
-    d.frame(left=grip(index="bent"), right=grip(index="straight"), n=5)
+def test_middle_press_is_trigger_and_index_press_is_bumper():
+    """DualSense grip (user redesign): middle finger pressing into the hand (extra bend
+    past rest) is the analogue trigger; index pressing harder is the bumper. Resting
+    with both fingers straight, then pressing both curled fires lt+lb / rt+rb."""
+    d = pad().frame(left=grip(index="straight", middle=True),
+                    right=grip(index="straight", middle=True), n=10)
+    d.frame(left=grip(), right=grip(), n=3)
     s = last_state(d)
-    assert s.lt == pytest.approx(1.0) and "rb" in s.buttons and s.rt == 0.0
+    assert s.lt == pytest.approx(1.0) and s.rt == pytest.approx(1.0)
+    assert {"lb", "rb"} <= s.buttons
 
 
-def test_gamepad_lifted_fingers_are_buttons():
+def test_thumb_lift_and_press_is_face_and_dpad_buttons():
+    """Right thumb reaches out toward a face button then presses down (retracts):
+    right -> B (stick reads 0 while pressing). Left thumb same -> D-pad directions.
+    Open hand still gives Start."""
     d = pad().frame(left=grip(), right=grip(), n=10)
-    d.frame(left=grip(pinky=True), right=grip(middle=True), n=5)
-    assert last_state(d).buttons == {"y", "a"}
+    d.frame(right=grip(thumb=(0.45, 0)), n=2)                       # reach out: no press yet
+    assert "b" not in last_state(d).buttons
+    d.frame(right=grip(thumb=(0.30, 0)), n=2)                       # retract = press down
+    s = last_state(d)
+    assert "b" in s.buttons and s.rx == 0.0
+    d.frame(left=grip(thumb=(-0.30, -0.45)), right=grip(), n=2)     # left thumb reaches up-left
+    d.frame(left=grip(thumb=(-0.20, -0.30)), n=2)                   # ...and presses: D-pad up
+    s = last_state(d)
+    assert "up" in s.buttons and "b" not in s.buttons
     d.frame(left=grip(), right=grip(middle=True, ring=True, pinky=True, index="straight"), n=5)
     assert last_state(d).buttons == {"start"}                  # open hand: only Start
 
@@ -909,7 +923,7 @@ def test_multiplayer_assignment_groups_hands_by_face_and_side():
 
 def test_gamepad_two_players_each_get_their_own_pad():
     """cfg.gamepad_players=2: each person's thumbs drive their own PadUpdate(player=i)."""
-    d = pad(gamepad_players=2)
+    d = pad(players=2)
     f2 = [(x + 400, y) for x, y in synth.face()]
     def shifted(pts):
         return [(x + 400, y) for x, y in pts]
@@ -1049,11 +1063,17 @@ def test_pipeline_gamepad_pause_centres_pad():
     import numpy as np
     g = RecordingGamepad()
     cfg = Config()
-    obs = AirObservation(hands={"right": synth.pose("index+middle")})
+    obs = AirObservation(hands={"right": grip()})
     pipe = Pipeline("gamepad", FakeDetector(obs), Executor(RecordingBackend(), (100, 100), cfg,
                                                            gamepad=g), cfg)
     frame = np.zeros((480, 640, 3), np.uint8)
     for i in range(15):
+        pipe.process(frame, i * DT)
+    obs.hands["right"] = grip(thumb=(0, 0.45))          # thumb reaches down...
+    for i in range(15, 18):
+        pipe.process(frame, i * DT)
+    obs.hands["right"] = grip(thumb=(0, 0.30))          # ...and presses: face button A
+    for i in range(18, 21):
         pipe.process(frame, i * DT)
     assert g.states[-1].buttons == {"a"}
     pipe.set_paused(True)

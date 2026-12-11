@@ -47,6 +47,12 @@ def parse_args(argv=None) -> argparse.Namespace:
                      help="learn your handwriting: write each of CHARS once, in order")
     p.add_argument("--record", type=Path, metavar="FILE",
                    help="air/game/gamepad: save the landmarks (no images) to FILE for replay")
+    pad = p.add_argument_group("gamepad mode")
+    pad.add_argument("--players", type=int, choices=(1, 2, 3, 4), default=1,
+                     help="how many people get their own pad (default 1)")
+    pad.add_argument("--bluetooth", action="store_true",
+                     help="advertise HID gamepad(s) over Bluetooth for phones/tablets "
+                          "instead of vgamepad on this PC (Linux + BlueZ, experimental)")
     air.add_argument("--teach-set", choices=("en", "th", "num"),
                      help="learn your handwriting for a whole set: write every character once")
     air.add_argument("--user-templates", type=Path, default=ROOT / "user_templates.json",
@@ -109,7 +115,7 @@ def main(argv=None) -> int:
         try:
             if args.dry_run:
                 gamepad = RecordingGamepad(echo=print)
-            elif cfg.gamepad_output == "bluetooth":
+            elif args.bluetooth:
                 from gesturectl.btpad import BtHidBackend
                 gamepad = BtHidBackend()      # devices register lazily on first update
             else:
@@ -122,7 +128,7 @@ def main(argv=None) -> int:
         print("landmarks: OpenCV backend (this CPU has no AVX, or --backend opencv)")
     try:
         detector = make_detector(args.mode, args.models, backend_name, cfg.swap_hands,
-                                 num_people=cfg.gamepad_players if args.mode == "gamepad" else 1)
+                                 num_people=args.players if args.mode == "gamepad" else 1)
     except ModelMissingError as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -137,7 +143,7 @@ def main(argv=None) -> int:
         backend = RecordingBackend(echo=print) if args.dry_run else PynputBackend()
         from gesturectl.app import App
         app = App(args.mode, cfg, backend, camera, detector, preview=not args.no_preview,
-                  control=control, gamepad=gamepad,
+                  control=control, gamepad=gamepad, gamepad_players=args.players,
                   global_hotkeys=args.mode in ("air", "game", "gamepad"))
         if args.record:
             from gesturectl.recording import Recorder

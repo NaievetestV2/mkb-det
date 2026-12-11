@@ -377,7 +377,9 @@ projects before more assumptions, and authorized live mouse/key experiments. Fin
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
-- **Multi-person**: `gamepad_players` (1-4, default 1 = unchanged behaviour). The detector
+- **Multi-person**: `--players 1..4` **launch flag** (default 1 = unchanged; moved from
+  config at user demand - player count and Bluetooth are per-launch choices, threaded
+  main -> App -> Pipeline -> GamepadControl). The detector
   asks MediaPipe for that many faces and 2x hands (verified: `num_hands=8` creates fine);
   `AirObservation` gained `faces` (biggest first), `hands_all`, `world_all` alongside the
   legacy primary face/hands. `assign_players` keeps player 0 (closest) on the legacy
@@ -386,7 +388,7 @@ projects before more assumptions, and authorized live mouse/key experiments. Fin
   (`PadUpdate.player` added, default 0); `VGamepadBackend`/`RecordingGamepad` keep one
   device/stream per player (player 0's `_pad`/`.states` preserved for back-compat).
   Recordings still store only the primary person (multi replay is single-player).
-- **Bluetooth HID** (`gesturectl/btpad.py`, `gamepad_output: "bluetooth"`, Linux/BlueZ only):
+- **Bluetooth HID** (`gesturectl/btpad.py`, `--bluetooth` launch flag, Linux/BlueZ only):
   the PC registers an HID profile with bluetoothd (dbus) advertising a standard HID gamepad
   ("mkb-det Pad N" per player) and serves HIDP L2CAP control/interrupt channels; phones
   pair from their own Bluetooth settings - Android hosts generic HID gamepads, iOS accepts
@@ -396,6 +398,14 @@ projects before more assumptions, and authorized live mouse/key experiments. Fin
   python-dbus - intended install is the system package; failure mode is a clear
   `GamepadUnavailable` message, never a crash). One BT device per player is structured for
   but separate BlueZ profiles per player may need distinct handling on real adapters.
+- **DualSense grip mapping** (user redesign after play13: pinky actions retired as hard to
+  use): thumbs = sticks; middle-finger extra bend = analogue triggers LT/RT; index extra
+  bend = LB/RB; thumb leaves the stick, reaches into a quadrant and retracts (presses
+  down) = face buttons (right: up=Y, right=B, down=A, left=X) / D-pad (left), stick reads
+  0 while pressing; open hand = Start/Back. `pad_*_fingers` config now only names the
+  open-hand button. Thumb press detection is reach-then-retract on thumb offset
+  (`PAD_PRESS_RETRACT`), which works in 2D; the 3D thumb-height signal does not separate
+  from hard stick pushes in synth data (measured), so it is not used.
 
 ### Diagnostics toolkit
 

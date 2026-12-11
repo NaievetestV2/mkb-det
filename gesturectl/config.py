@@ -100,13 +100,8 @@ class Config:
     game_right_poses: dict = field(default_factory=lambda: dict(GAME_RIGHT_DEFAULT))
     pad_left_fingers: dict = field(default_factory=lambda: dict(PAD_LEFT_DEFAULT))
     pad_right_fingers: dict = field(default_factory=lambda: dict(PAD_RIGHT_DEFAULT))
-    gamepad_players: int = 1     # gamepad mode: how many people get their own pad
-                                 # (1..4; each extra person needs their face + both hands
-                                 # detected, assigned by proximity/side - see detector)
-    gamepad_output: str = "virtual"   # "virtual" = vgamepad Xbox 360 pads on this PC;
-                                 # "bluetooth" = this PC advertises HID gamepad(s) over
-                                 # Bluetooth for phones/tablets to connect to (Linux,
-                                 # experimental - see btpad.py)
+    # NOTE: player count and Bluetooth output are LAUNCH options (--players /
+    # --bluetooth in main.py), not config - asked for explicitly (play13+).
 
     def __post_init__(self) -> None:
         self.validate()
@@ -134,11 +129,6 @@ class Config:
             raise ValueError(f"config 'writing_hand' must be 'right' or 'left', got {self.writing_hand!r}")
         if self.charset not in CHARSETS:
             raise ValueError(f"config 'charset' must be one of {sorted(CHARSETS)}, got {self.charset!r}")
-        if isinstance(self.gamepad_players, bool) or not isinstance(self.gamepad_players, int) \
-                or not 1 <= self.gamepad_players <= 4:
-            raise ValueError("config 'gamepad_players' must be an integer in 1..4")
-        if self.gamepad_output not in ("virtual", "bluetooth"):
-            raise ValueError("config 'gamepad_output' must be 'virtual' or 'bluetooth'")
         if self.look_deadzone >= self.look_range or self.look_deadzone_y >= self.look_range_y:
             raise ValueError("config 'look_deadzone'/'look_deadzone_y' must be smaller than "
                              "'look_range'/'look_range_y'")

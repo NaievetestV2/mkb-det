@@ -16,13 +16,13 @@ game mode (keyboard + mouse):
   index = sneak; a few poses are menu keys (inventory, camera view, pause, chat).
 * Right hand - actions: fist = attack/mine (held), point = use/place, V = jump...
 
-gamepad mode ("imaginary controller"): hold your hands as if holding a pad.
-* Thumbs are the sticks: move a thumb from where it rests -> that stick.
-* Bending an index finger further than at rest -> that analogue trigger;
-  straightening it -> the bumper.
-* Lifting a finger off the grip -> a button (right middle = A, right pinky = B,
-  left middle = X, left pinky = Y); an open hand = Start / Back.
-* The face does nothing.
+gamepad mode ("imaginary controller"): hold your hands as if holding a DualSense.
+* Thumbs on the sticks: move a thumb from where it rests -> that stick.
+* Middle finger pressing into the grip (extra bend) -> LT/RT analogue trigger;
+  index pressing harder -> LB/RB bumper.
+* Thumb leaves the stick, reaches toward a button quadrant and presses down
+  (retracts) -> face buttons (right hand) / D-pad (left hand); an open hand = Start/Back.
+* The face does nothing (except assigning hands to people in multiplayer, --players).
 
 Everything held is released when a hand leaves the image, on pause and on exit.
 """
@@ -539,24 +539,44 @@ class GameControl:
 
 
 # --- gamepad: imaginary controller ----------------------------------------------------------
-class PadHand:
-    """One hand on the imaginary controller: thumb -> stick, index -> trigger/bumper,
-    lifted fingers -> buttons. Rest positions are learnt from the first frames."""
+PAD_BUMPER_BEND = 25.0    # degrees of extra index bend (pressing the index into the grip)
+                          # past its rest curl that counts as LB/RB, like a DualSense bumper
+PAD_TRIGGER_DEAD = 10.0   # degrees of extra middle bend before LT/RT starts to rise
+PAD_PRESS_RETRACT = 0.08  # hand sizes the thumb must retract from its furthest reach in a
+                          # quadrant to count as pressing down on a face/D-pad button
+PAD_BUTTON_OFFSET = 0.10  # hand sizes from stick centre before a quadrant counts as a button
 
-    def __init__(self, cfg: Config, fingers: dict[str, str]):
-        self.cfg, self.fingers = cfg, fingers
+
+class PadHand:
+    """One hand on the imaginary controller, held like a DualSense (user redesign, play13+):
+
+    * thumb on the stick cap -> that stick (deflection from rest);
+    * middle finger pressing into the grip (extra bend past rest) -> LT/RT, analogue;
+    * index finger pressing harder (extra bend past PAD_BUMPER_BEND) -> LB/RB;
+    * thumb leaves the stick, reaches toward a button cluster and presses down
+      (reaches out in a quadrant, then retracts - PAD_PRESS_RETRACT) -> face buttons on
+      the right hand (up=Y, right=B, down=A, left=X) or D-pad directions on the left;
+      while pressing, that thumb's stick reads 0;
+    * open hand -> Start (right) / Back (left) via the fingers config's "open" entry.
+    Ring and pinky do nothing (pinky-lift actions were hard to use - user verdict).
+    Rest positions/curls are learnt from the first still frames."""
+
+    def __init__(self, cfg: Config, fingers: dict[str, str], side: str = "right"):
+        self.cfg, self.fingers, self.side = cfg, fingers, side
         self.pose = PoseTracker(cfg.thumb_out)
-        self.samples: list[tuple[float, float, float]] = []
+        self.samples: list[tuple[float, float, float, float]] = []
         self.seen = 0                           # frames seen while learning the rest
-        self.rest: tuple[float, float, float] | None = None   # thumb x, thumb y, index curl
+        self.rest: tuple[float, float, float, float] | None = None   # thumb x,y, index curl, middle curl
         self.stick = (0.0, 0.0)
         self.trigger = 0.0
         self.buttons: set[str] = set()
         self.thumb_raw: tuple[float, float] | None = None     # thumb vs index knuckle, no rest yet
+        self._reach = 0.0                       # furthest thumb offset this excursion
 
     def recalibrate(self) -> None:
         self.samples, self.seen, self.rest = [], 0, None
         self.thumb_raw = None
+        self._reach = 0.0
 
     @staticmethod
     def thumb(p: Sequence[Point]) -> Point:
@@ -569,44 +589,60 @@ class PadHand:
         self.pose.update(p, w)
         if not p:
             self.thumb_raw = None
+            self._reach = 0.0
             return
         tx, ty = self.thumb(p)
-        curl = self.pose.curls.get("index", 0.0)
+        curl_i = self.pose.curls.get("index", 0.0)
+        curl_m = self.pose.curls.get("middle", 0.0)
         self.thumb_raw = (tx, ty)
         if self.rest is None:
             self.seen += 1
             if self.samples:                    # only steady frames count as the rest: a rest
-                mx = median(s[0] for s in self.samples)     # learnt mid-motion makes the stick
-                my = median(s[1] for s in self.samples)     # drift and the trigger half-pressed
-                mc = median(s[2] for s in self.samples)
-                if (abs(tx - mx) > PAD_REST_SLACK or abs(ty - my) > PAD_REST_SLACK
-                        or abs(curl - mc) > PAD_CURL_SLACK):
+                med = [median(s[i] for s in self.samples) for i in range(4)]
+                slacks = (PAD_REST_SLACK, PAD_REST_SLACK, PAD_CURL_SLACK, PAD_CURL_SLACK)
+                if any(abs(v - m) > sl for v, m, sl in
+                       zip((tx, ty, curl_i, curl_m), med, slacks)):
                     self.samples = []
-            self.samples.append((tx, ty, curl))
+            self.samples.append((tx, ty, curl_i, curl_m))
             if len(self.samples) < REST_FRAMES and self.seen < REST_GIVE_UP:
                 return
-            self.rest = tuple(median(s[i] for s in self.samples) for i in range(3))  # type: ignore[assignment]
-        c, (rx, ry, rc) = self.cfg, self.rest
-        # unmirrored camera: thumb moving to the user's right = image left
-        self.stick = stick_vector((-(tx - rx), ty - ry), c.stick_deadzone, c.stick_range)
-        state = self.pose.state                       # thumb, index, middle, ring, pinky
-        if "index" in self.pose.curls:
-            bend = curl - rc
-            self.trigger = max(0.0, min(1.0, (bend - 10.0) / c.trigger_range))
-            straightened = bend < -35.0
-        else:                                          # no 3D points: index state only
-            straightened = False
-            self.trigger = 0.0 if state[1] else 1.0
-        if all(state[1:]):
-            if "open" in self.fingers:
-                self.buttons.add(self.fingers["open"])
+            self.rest = tuple(median(s[i] for s in self.samples) for i in range(4))  # type: ignore[assignment]
+        c, (rx, ry, ri, rm) = self.cfg, self.rest
+        # unmirrored camera: thumb moving to the user's right = image left.
+        # off: x+ = user's right, y+ = down (image), in hand sizes from the stick centre.
+        off = (-(tx - rx), ty - ry)
+        mag = math.hypot(*off)
+        self._reach = max(self._reach, mag) if mag >= self._reach else self._reach
+        if mag < 0.08:
+            self._reach = 0.0                   # thumb back on the stick: reach resets
+        pressing = mag > PAD_BUTTON_OFFSET and self._reach - mag > PAD_PRESS_RETRACT
+        if not pressing:
+            self.stick = stick_vector(off, c.stick_deadzone, c.stick_range)
+        else:
+            self._press_button(off)
+        # trigger: middle finger pressing into the grip (analogue by extra bend)
+        bend_m = curl_m - rm
+        if bend_m > PAD_TRIGGER_DEAD:
+            self.trigger = max(0.0, min(1.0, (bend_m - PAD_TRIGGER_DEAD) / c.trigger_range))
+        # bumper: index finger pressing harder than its grip curl
+        if curl_i - ri > PAD_BUMPER_BEND:
+            self.buttons.add("lb" if self.side == "left" else "rb")
+        # open hand -> Start/Back (config "open" entry names the button)
+        if all(self.pose.state[1:]):
+            self.buttons.add(self.fingers.get(
+                "open", "back" if self.side == "left" else "start"))
             self.trigger = 0.0
-            return
-        for i, finger in ((2, "middle"), (3, "ring"), (4, "pinky")):
-            if state[i] and finger in self.fingers:
-                self.buttons.add(self.fingers[finger])
-        if straightened and "index" in self.fingers:
-            self.buttons.add(self.fingers["index"])
+
+    def _press_button(self, off: tuple[float, float]) -> None:
+        """Thumb pressed down in a quadrant: face buttons (right hand, PlayStation layout)
+        or D-pad directions (left hand), by the dominant axis of the offset."""
+        if abs(off[0]) >= abs(off[1]):
+            name = ("right" if off[0] > 0 else "left") if self.side == "left" \
+                else ("b" if off[0] > 0 else "x")
+        else:
+            name = ("down" if off[1] > 0 else "up") if self.side == "left" \
+                else ("a" if off[1] > 0 else "y")
+        self.buttons.add(name)
 
 
 def assign_players(obs: AirObservation, n: int) -> list[tuple]:
@@ -655,11 +691,11 @@ class GamepadControl:
     PadHand pair (offset from the primary player, assigned per frame by proximity
     to their face - see assign_players) and their own virtual pad."""
 
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, players: int = 1):
         self.cfg = cfg
-        self.players = [(PadHand(cfg, cfg.pad_left_fingers),
-                         PadHand(cfg, cfg.pad_right_fingers))
-                        for _ in range(cfg.gamepad_players)]
+        self.players = [(PadHand(cfg, cfg.pad_left_fingers, side="left"),
+                         PadHand(cfg, cfg.pad_right_fingers, side="right"))
+                        for _ in range(players)]
         self.left, self.right = self.players[0]      # player 0 (back-compat)
         self.states = [NEUTRAL] * len(self.players)
         self.state = NEUTRAL                          # player 0's state

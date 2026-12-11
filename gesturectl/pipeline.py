@@ -40,7 +40,7 @@ def make_controller(mode: str, cfg: Config, **air_options):
     if mode == "game":
         return GameControl(cfg)
     if mode == "gamepad":
-        return GamepadControl(cfg)
+        return GamepadControl(cfg, players=air_options.get("players", 1))
     if mode == "air":
         from .recognizer import load_recognizer
         recognizer = air_options.pop("recognizer", None) or load_recognizer(
@@ -51,9 +51,9 @@ def make_controller(mode: str, cfg: Config, **air_options):
 
 class Pipeline:
     def __init__(self, mode: str, detector: Detector, executor: Executor, cfg: Config,
-                 control=None, startup_countdown: float = 0.0):
+                 control=None, startup_countdown: float = 0.0, gamepad_players: int = 1):
         self.mode, self.detector, self.executor, self.cfg = mode, detector, executor, cfg
-        self.control = control or make_controller(mode, cfg)
+        self.control = control or make_controller(mode, cfg, players=gamepad_players)
         self.paused = False
         self.recorder = None                        # recording.Recorder (--record)
         self.startup_countdown = startup_countdown
