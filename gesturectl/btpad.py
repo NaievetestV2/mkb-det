@@ -148,6 +148,10 @@ class _ProfileObject:
         self._obj = _Obj(bus, path)
 
 
+_EXPORTED: dict = {}   # (id(bus connection), path) -> _ProfileObject, per process
+_EXPORTED_LOCK = threading.Lock()
+
+
 class BtHidPad:
     """One Bluetooth HID gamepad device (per player). Linux/BlueZ only."""
 
@@ -189,7 +193,16 @@ class BtHidPad:
 
         def setup() -> None:
             try:
-                holder["profile"] = _ProfileObject(bus, self._path)
+                with _EXPORTED_LOCK:
+                    key = (id(bus), self._path)
+                    if key not in _EXPORTED:
+                        try:
+                            _EXPORTED[key] = _ProfileObject(bus, self._path)
+                        except RuntimeError:
+                            # already a handler on this connection (shared SystemBus
+                            # singleton / earlier pad in this process): reuse it
+                            _EXPORTED[key] = _ProfileObject.__new__(_ProfileObject)
+                holder["profile"] = _EXPORTED[key]
             except Exception as exc:                       # pragma: no cover - reported below
                 holder["error"] = exc
             ready.set()
@@ -204,17 +217,26 @@ class BtHidPad:
         try:
             adapter = bus.get_object("org.bluez", "/org/bluez/hci0")
             props = dbus.Interface(adapter, "org.freedesktop.DBus.Properties")
-            props.Set("org.bluez.Adapter1", "Powered", dbus.Boolean(True))
-            props.Set("org.bluez.Adapter1", "Pairable", dbus.Boolean(True))
-            props.Set("org.bluez.Adapter1", "Discoverable", dbus.Boolean(True))
+            for prop in ("Powered", "Pairable", "Discoverable"):
+                try:
+                    props.Set("org.bluez.Adapter1", prop, dbus.Boolean(True))
+                except Exception:
+                    pass        # best-effort: a wedged/unpowered adapter rejects Set;
+                                # registration below is the real test, and the desktop
+                                # Bluetooth toggle can power it from the GUI
             manager = bus.get_object("org.bluez", "/org/bluez")
             profile_manager = dbus.Interface(manager, "org.bluez.ProfileManager1")
             # NOTE: this BlueZ generation takes ONE UUID string (signature osa{sv}),
             # not an array - introspect to confirm before “fixing” this.
-            profile_manager.RegisterProfile(
-                self._path, HID_UUID,
-                {"Name": self.name, "ServiceRecord": _service_record(self.name, REPORT_DESCRIPTOR),
-                 "AutoConnect": dbus.Boolean(True)})
+            try:
+                profile_manager.RegisterProfile(
+                    self._path, HID_UUID,
+                    {"Name": self.name, "ServiceRecord": _service_record(self.name, REPORT_DESCRIPTOR),
+                     "AutoConnect": dbus.Boolean(True)})
+            except Exception as exc:
+                if "already" not in str(exc).lower() and "Already" not in type(exc).__name__:
+                    raise
+                # profile from an earlier pad/run in this process: reuse it
             self._bus = bus
         except Exception as exc:
             raise GamepadUnavailable(
