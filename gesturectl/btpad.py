@@ -153,7 +153,12 @@ class BtHidPad:
         try:
             import dbus
         except Exception as exc:
-            raise GamepadUnavailable(f"Bluetooth HID needs python-dbus: {exc}") from exc
+            raise GamepadUnavailable(
+                "Bluetooth HID needs python-dbus visible to THIS Python: the apt "
+                "python3-dbus package only installs for the system Python, so in a venv "
+                "add /usr/lib/python3/dist-packages (a .pth file in the venv's "
+                "site-packages, or PYTHONPATH) - or pip install dbus-python after "
+                f"'sudo apt install libdbus-1-dev'. details: {exc}") from exc
         try:
             bus = dbus.SystemBus()
             manager = bus.get_object("org.bluez", "/org/bluez")
