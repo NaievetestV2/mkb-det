@@ -509,6 +509,17 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   panel while the rest is being learnt — calibration doubles as the grip
   tutorial. Screenshot-verified via a demo window; test
   `test_pad_view_shows_live_state_and_calibration_hint`.
+- **Grip disambiguation fixes (play18 user reports):** "moving the stick moves the
+  buttons" — a button press now arms only after the thumb reaches ≥0.34 hand sizes
+  (well past full stick travel) and retracts (`PAD_PRESS_REACH`), so ordinary stick
+  pushes never become presses; stick travel shortened (`stick_range` 0.22→0.13,
+  `stick_deadzone` 0.05→0.03) so full deflection is a short push, not a stretch;
+  LB/RB bend threshold 25°→12° (same gripped-finger trap as the triggers). The pad
+  already speaks Xbox semantics end-to-end (ABXY/LB/RB/LT/RT/LS/RS/Back/Start/Guide
+  names; Xbox VID/PID on the local evdev pad and vgamepad on Windows; diagram
+  redrawn to the Xbox silhouette layout per the user's reference image). The
+  Bluetooth pad stays generic HID — Android/Windows/Linux hosts accept it as a
+  gamepad, iOS does not (see Multi-person section).
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

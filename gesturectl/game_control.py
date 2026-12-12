@@ -636,12 +636,16 @@ class GameControl:
 
 
 # --- gamepad: imaginary controller ----------------------------------------------------------
-PAD_BUMPER_BEND = 25.0    # degrees of extra index bend (pressing the index into the grip)
+PAD_BUMPER_BEND = 12.0    # degrees of extra index bend (pressing the index into the grip)
                           # past its rest curl that counts as LB/RB, like a DualSense bumper
+                          # (was 25: a gripped index is already curled - play18 "RB not pressing")
 PAD_TRIGGER_DEAD = 10.0   # degrees of extra middle bend before LT/RT starts to rise
 PAD_PRESS_RETRACT = 0.08  # hand sizes the thumb must retract from its furthest reach in a
                           # quadrant to count as pressing down on a face/D-pad button
 PAD_BUTTON_OFFSET = 0.10  # hand sizes from stick centre before a quadrant counts as a button
+PAD_PRESS_REACH = 0.34    # hand sizes the thumb must reach (past full stick travel) before a
+                          # retract can count as a button press - normal stick pushes stay
+                          # stick pushes (play18: "moving the stick moves the buttons")
 
 
 class PadHand:
@@ -712,7 +716,8 @@ class PadHand:
         self._reach = max(self._reach, mag) if mag >= self._reach else self._reach
         if mag < 0.08:
             self._reach = 0.0                   # thumb back on the stick: reach resets
-        pressing = mag > PAD_BUTTON_OFFSET and self._reach - mag > PAD_PRESS_RETRACT
+        pressing = (mag > PAD_BUTTON_OFFSET and self._reach >= PAD_PRESS_REACH
+                    and self._reach - mag > PAD_PRESS_RETRACT)
         if not pressing:
             self.stick = stick_vector(off, c.stick_deadzone, c.stick_range)
         else:
