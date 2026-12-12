@@ -64,6 +64,28 @@ def test_keyboard_builds_all_keys_and_types(root):
     assert not kb.visible()
 
 
+def test_pad_view_shows_live_state_and_calibration_hint(root):
+    from gesturectl.gamepad import PadState
+    from gesturectl.pad_view import _PAD_W, ACCENT, PadView
+
+    v = PadView(root, players=2)
+    v.set_state(0, PadState(lx=1.0, ly=-1.0, lt=0.5, buttons=frozenset({"a", "lb", "up"})))
+    it = v._items[0]
+    x1, y1, x2, y2 = v._cv.coords(it["ls"])
+    assert (x1 + x2) / 2 == 108 + 11 and (y1 + y2) / 2 == 102 - 11   # stick fully right+up
+    assert v._cv.itemcget(it["buttons"]["a"], "fill") == ACCENT
+    assert v._cv.itemcget(it["lb"], "fill") == ACCENT
+    assert v._cv.itemcget(it["dpad"]["up"], "fill") == ACCENT
+    lt = v._cv.coords(it["lt_fill"])
+    assert lt[2] - lt[0] == 30                    # half of the 60px bar at lt=0.5
+    assert v._cv.itemcget(it["hint"], "state") == "hidden"
+    v.set_state(1, PadState(lx=1.0), calibrating=True)
+    it1 = v._items[1]
+    assert v._cv.itemcget(it1["hint"], "state") == "normal"
+    x1, _, x2, _ = v._cv.coords(it1["ls"])
+    assert (x1 + x2) / 2 == 108 + _PAD_W         # calibrating: neutral, state ignored
+
+
 # --- real X11 input through pynput -------------------------------------------
 @pytest.fixture
 def pynput_backend():

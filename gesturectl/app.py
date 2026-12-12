@@ -17,7 +17,9 @@ from . import overlay
 from .camera import Camera
 from .config import Config
 from .detector import LandmarkDetector
+from .commands import PadUpdate
 from .output import Backend, Executor
+from .pad_view import PadView
 from .pipeline import Pipeline
 from .virtual_keyboard import VirtualKeyboard
 
@@ -52,6 +54,12 @@ class App:
         else:
             tk.Label(self.root, text="Preview off. Esc to quit.", fg="white", bg="black",
                      padx=20, pady=10).pack()
+        self.pad_view = None
+        if preview and mode == "gamepad":
+            # live controller diagram: grip annotations in calibration, live
+            # sticks/triggers/buttons while playing (pad_view.PadView)
+            self.pad_view = PadView(self.root, players=gamepad_players)
+            self.pad_view.pack()
         self.info = None
         if mode == "air":       # Tk can show Thai; cv2.putText on the preview cannot
             from tkinter import font as tkfont
@@ -141,6 +149,16 @@ class App:
         t = time.monotonic() - self._t0
         line = self._countdown_line(t)           # countdown tick: fires pipeline.recalibrate at 0
         result = self.pipeline.process(frame, t)
+        if self.pad_view is not None:
+            ctrl = getattr(self.pipeline, "control", None)
+            for cmd in result.commands:
+                if isinstance(cmd, PadUpdate):
+                    calib = False
+                    players = getattr(ctrl, "players", None)
+                    if players and cmd.player < len(players):
+                        lh, rh = players[cmd.player]
+                        calib = lh.rest is None or rh.rest is None
+                    self.pad_view.set_state(cmd.player, cmd.state, calibrating=calib)
         self.frames += 1
         if (self.pipeline.mode == "game" and getattr(self.pipeline.control, "keys", None)
                 and self.root.focus_get() is not None):

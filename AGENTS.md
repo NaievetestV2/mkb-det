@@ -501,6 +501,14 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   at ~0.1–0.3, under most games' trigger deadzones. `trigger_range` 70→20 (full
   trigger at ~30° extra bend); the synth trigger test (straight→fully curled)
   still saturates. If a user's squeeze is weaker still, this knob is the fix.
+- **Controller diagram in the status window (user-requested):**
+  `gesturectl/pad_view.py` (`PadView`, Tk canvas) packs under the camera preview
+  in gamepad mode: DualSense-style outline with grip annotations printed on it,
+  live per-player stick caps/triggers/buttons from `PadUpdate` (App.step feeds
+  it, with `calibrating = either PadHand.rest is None`), and a HOLD GRIP STILL
+  panel while the rest is being learnt — calibration doubles as the grip
+  tutorial. Screenshot-verified via a demo window; test
+  `test_pad_view_shows_live_state_and_calibration_hint`.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
