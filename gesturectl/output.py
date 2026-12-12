@@ -59,8 +59,20 @@ class PynputBackend:
         self._mouse.position = (x, y)
 
     def relative_mover(self) -> Callable[[int, int], None]:
-        """move_rel for another thread: its own pynput controller (on X11 its own
-        display connection, which must not be shared between threads)."""
+        """move_rel for the MotionPump thread (its own mover: on X11 a pynput
+        controller must not be shared between threads).
+
+        On Linux this is a uinput relative-mouse device when available - see
+        UInputRelativeMover for why pynput's X11 move() must not drive
+        pointer-locked games. Falls back to pynput elsewhere (or without
+        evdev / uinput permission), with a warning because the gain differs.
+        """
+        if sys.platform.startswith("linux"):
+            try:
+                return UInputRelativeMover()
+            except Exception as exc:
+                print(f"warning: uinput look delivery unavailable ({exc}); "
+                      "falling back to pynput (turn gain differs under pointer lock)")
         from pynput import mouse
         m = mouse.Controller()
         return m.move
@@ -108,6 +120,42 @@ class PynputBackend:
 
     def key_up(self, key: str) -> None:
         self._kb.release(self._key(key))
+
+
+class UInputRelativeMover:
+    """Relative mouse moves through a kernel uinput device (Linux): REL_X/REL_Y
+    events reach the X server like a physical mouse, so pointer-locked games
+    (Minecraft/GLFW reads raw XI2 motion) see honest 1:1 deltas.
+
+    Measured live (play14, 2026-12-12): pynput's X11 `move()` is an absolute
+    MotionNotify warp (query the pointer position, then set it +delta - see
+    pynput/mouse/_xorg.py `_position_set`), and under GLFW pointer-lock
+    warp-back that multiplies deltas ~3-5x: 120 px commanded turned the view
+    ~70-90 deg via one pynput move, ~40-60 deg via 1px steps, but ~15 deg
+    (the true 0.15 deg/px at MC sensitivity 0.5) via this device. That
+    amplification was the user-visible "turns too far and too fast", for yaw
+    and pitch alike (both ride the MotionPump). Only the pump's look path uses
+    this mover; other platforms / missing evdev fall back to pynput.
+    """
+
+    def __init__(self) -> None:
+        from evdev import UInput, ecodes
+        caps = {ecodes.EV_REL: [ecodes.REL_X, ecodes.REL_Y],
+                ecodes.EV_KEY: [ecodes.BTN_LEFT, ecodes.BTN_RIGHT, ecodes.BTN_MIDDLE]}
+        self._ui = UInput(caps, name="mkb-det virtual mouse")
+        self._ev_rel, self._rel_x, self._rel_y = ecodes.EV_REL, ecodes.REL_X, ecodes.REL_Y
+        time.sleep(0.3)     # let X/libinput enumerate the new device before first moves
+
+    def __call__(self, dx: int, dy: int) -> None:
+        if dx:
+            self._ui.write(self._ev_rel, self._rel_x, int(dx))
+        if dy:
+            self._ui.write(self._ev_rel, self._rel_y, int(dy))
+        if dx or dy:
+            self._ui.syn()
+
+    def close(self) -> None:
+        self._ui.close()
 
 
 class RecordingBackend:

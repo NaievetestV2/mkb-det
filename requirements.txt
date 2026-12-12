@@ -4,3 +4,4 @@
 mediapipe==1.2.3
 opencv-contrib-python==5.1.0.95
 pynput==1.8.2
+evdev==2.0.0; sys_platform == "linux"   # uinput relative mouse for honest look delivery under pointer lock (output.UInputRelativeMover)

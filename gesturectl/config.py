@@ -71,23 +71,31 @@ class Config:
     look_deadzone_y: float = 0.03  # pitch safe zone (eye-based fw, ~6 deg): pitch fw-per-
                                   # degree is ~2.4x smaller than yaw, so a shared deadband
                                   # would leave pitch dead for ordinary small nods
-    look_speed: float = 140.0    # mouse pixels per second of yaw turning at full deflection
-                                 # (a ~65 deg lean; ~85 deg/s at the user's 100% MC sens).
-                                 # Typical leans land at 20-50 px/s - continuous motion,
-                                 # not 1px pulses (play12: at 120 with curve 1.2 the p90
-                                 # lean produced only ~13 px/s, which feels sequential;
-                                 # play14 live: 180 linear measured moving-p90 52 px/s,
-                                 # max 110 - sustained while the head is turned, so aim
-                                 # corrections overshot)
+    look_speed: float = 260.0    # mouse pixels per second of yaw turning at full deflection
+                                 # (a ~65 deg lean; ~39 deg/s at the user's true MC sens
+                                 # 0.15 deg/px, options.txt mouseSensitivity 0.5).
+                                 # Until play14-live these px were DELIVERED through
+                                 # pynput's X11 absolute warp, which pointer-lock
+                                 # warp-back multiplied ~3-5x (measured: 120 px commanded
+                                 # turned the view ~70-90 deg via pynput vs ~15 deg via a
+                                 # uinput relative device) - that amplification was the
+                                 # felt "too far and too fast", and it also faked the
+                                 # play7 "100% MC sensitivity" reading. Delivery is now
+                                 # uinput on Linux (output.UInputRelativeMover), so px
+                                 # here are true pixels again; typical leans land at
+                                 # 20-60 px/s - continuous, not 1px pulses (play12)
     look_curve: float = 1.4      # yaw deflection weighting: mild expo so corrections just
                                  # past the deadband creep while a deliberate lean still
                                  # reaches full rate (play14; linear 1.0 at speed 180 was
                                  # measured too fast live)
-    look_pitch_follow: float = 90.0    # pitch is bounded, so it FOLLOWS instead of rate:
-                                 # px of view pitch at full nod deflection (~55 deg at the
-                                 # user's sens, kept clear of Minecraft's ±89.89 deg clamp
-                                 # where yaw turns into spin-around-your-feet). A held nod
-                                 # holds the view there and stops (play8, play9)
+    look_pitch_follow: float = 200.0   # pitch is bounded, so it FOLLOWS instead of rate:
+                                 # px of view pitch at full nod deflection (~30 deg at the
+                                 # true 0.15 deg/px sens, kept clear of Minecraft's
+                                 # ±89.89 deg clamp where yaw turns into
+                                 # spin-around-your-feet; the old 90 px budget was
+                                 # amplified ~4x by the pynput delivery path, acting
+                                 # like ~360 px). A held nod holds the view there and
+                                 # stops (play8, play9)
     look_recenter: float = 0.95  # past this yaw the centre chases the head - see
                                  # LOOK_RECENTRE_CHASE. Default sits past the valid-range
                                  # freeze (0.85 fw), so by default turning is repeated

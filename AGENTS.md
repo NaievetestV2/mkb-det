@@ -407,6 +407,23 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   Harness note: killing the feed mid-session starves the camera and the app exits via
   its 10-failure fail-safe (by design — one "clean test" run commanded nothing because
   the app had already exited).
+- **Delivery was the gain bug (user: "turns too far and too fast"):** pynput's X11
+  `mouse.move()` is NOT a relative-motion event — it queries the pointer position and
+  sets it +delta via an absolute MotionNotify warp (`pynput/mouse/_xorg.py`). Under
+  GLFW pointer lock (warp-back to centre after raw events) that multiplies deltas.
+  Measured in Minecraft: 120 px commanded turned the view ~15° via a kernel uinput
+  relative device, ~70–90° via one pynput move, ~40–60° via 1px steps (MotionPump).
+  The uinput figure matches MC sensitivity 0.5 = 0.15°/px (options.txt) — so the
+  play7 "user at ~100% sens (0.61°/px)" inference was this amplification wearing a
+  sensitivity costume, and every `look_speed` retune since was calibrated against
+  multiplied delivery. Fix: `output.UInputRelativeMover` (evdev uinput REL_X/REL_Y,
+  Linux; added to requirements.txt) for the MotionPump look path, pynput fallback
+  elsewhere; gains rescaled to honest pixels: `look_speed` 140→260 (~39°/s at full
+  lean), `look_pitch_follow` 90→200 (~30°; the old 90 acted like ~360 px amplified).
+  Lock-detection note for future debugging: XQueryPointer position still tracks
+  synthetic core motion while locked, so "position didn't move" does NOT detect
+  lock — the user's eyes (no cursor visible + view rotates) do. Synthetic XTest
+  clicks also do not engage GLFW pointer lock; a physical click does.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
