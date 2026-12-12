@@ -219,7 +219,11 @@ class BtHidPad:
             props = dbus.Interface(adapter, "org.freedesktop.DBus.Properties")
             for prop in ("Powered", "Pairable", "Discoverable"):
                 try:
-                    props.Set("org.bluez.Adapter1", prop, dbus.Boolean(True))
+                    # explicit signature: without introspection dbus-python GUESSES
+                    # from the Python values (Boolean -> "b"), and Set then goes out
+                    # as "ssb" instead of "ssv" and BlueZ rejects it.
+                    props.Set("org.bluez.Adapter1", prop, dbus.Boolean(True),
+                              signature="ssv")
                 except Exception:
                     pass        # best-effort: a wedged/unpowered adapter rejects Set;
                                 # registration below is the real test, and the desktop
@@ -229,10 +233,14 @@ class BtHidPad:
             # NOTE: this BlueZ generation takes ONE UUID string (signature osa{sv}),
             # not an array - introspect to confirm before “fixing” this.
             try:
+                # explicit signature: with an empty introspection cache dbus-python
+                # guesses "ssa{ss}" from the plain values and the call dies with
+                # TypeError before it even reaches BlueZ (seen live in the app).
                 profile_manager.RegisterProfile(
                     self._path, HID_UUID,
                     {"Name": self.name, "ServiceRecord": _service_record(self.name, REPORT_DESCRIPTOR),
-                     "AutoConnect": dbus.Boolean(True)})
+                     "AutoConnect": dbus.Boolean(True)},
+                    signature="osa{sv}")
             except Exception as exc:
                 if "already" not in str(exc).lower() and "Already" not in type(exc).__name__:
                     raise
@@ -253,9 +261,10 @@ class BtHidPad:
             except OSError as exc:
                 sock.close()
                 raise GamepadUnavailable(
-                    f"could not listen on Bluetooth L2CAP PSM 0x{psm:02x} (HID ports are "
-                    "privileged: grant the Python binary CAP_NET_RAW once with "
-                    "'sudo setcap cap_net_raw+eip $(readlink -f .venv/bin/python)'): "
+                    f"could not listen on Bluetooth L2CAP PSM 0x{psm:02x} (well-known "
+                    "HID PSMs need CAP_NET_BIND_SERVICE, not CAP_NET_RAW: grant it once "
+                    "with 'sudo setcap "
+                    "cap_net_bind_service,cap_net_raw+eip $(readlink -f .venv/bin/python)'): "
                     f"{exc}") from exc
             threading.Thread(target=self._accept_loop, args=(sock, is_ctrl), daemon=True).start()
 
@@ -312,7 +321,7 @@ class BtHidPad:
                 import dbus
                 manager = self._bus.get_object("org.bluez", "/org/bluez")
                 dbus_iface = dbus.Interface(manager, "org.bluez.ProfileManager1")
-                dbus_iface.UnregisterProfile(self._path)
+                dbus_iface.UnregisterProfile(self._path, signature="o")
             except Exception:
                 pass
         if self._loop is not None:

@@ -402,8 +402,12 @@ projects before more assumptions, and authorized live mouse/key experiments. Fin
   exported (Profile1 stub on a GLib loop thread) BEFORE RegisterProfile, this BlueZ takes a
   single UUID *string* (signature `osa{sv}` - an array gets UnknownMethod), D-Bus object
   paths reject hyphens (core dump in dbus-python - sanitize to [A-Za-z0-9_]), and binding
-  HID PSMs 0x11/0x13 needs CAP_NET_RAW on the Python binary (`sudo setcap cap_net_raw+eip
-  $(readlink -f .venv/bin/python)`) - the error message says so when it happens.
+  HID PSMs 0x11/0x13 needs CAP_NET_BIND_SERVICE (NOT CAP_NET_RAW - well-known PSMs are
+  gated by `l2cap_validate_bredr_psm`; verified live on kernel 7.0) on the Python binary
+  (`sudo setcap cap_net_bind_service,cap_net_raw+eip $(readlink -f .venv/bin/python)`) -
+  the error message says so when it happens. A wedged USB BT dongle shows as
+  `Opcode 0x0c03 failed: -110` + "No default controller" while rfkill is clear: fix by
+  cycling `/sys/bus/usb/devices/<dev>/authorized` 0→1 (sudo), not by restarting bluetoothd.
 - **DualSense grip mapping** (user redesign after play13: pinky actions retired as hard to
   use): thumbs = sticks; middle-finger extra bend = analogue triggers LT/RT; index extra
   bend = LB/RB; thumb leaves the stick, reaches into a quadrant and retracts (presses
