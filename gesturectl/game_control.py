@@ -194,6 +194,18 @@ LOOK_PITCH_EDGE_MAX = 2.9    # cap on the pitch target as a share of
                        # 0.15 deg/px - a full nod to the detection limit looks
                        # (nearly) straight up/down, still inside Minecraft's
                        # +-89 deg clamp. Ordinary nods are unchanged.
+LOOK_PITCH_RANGE_DOWN = 0.11  # fw: down-side comfort range (vs look_range_y up).
+                       # Measured play18: the eye-line pitch measure saturates
+                       # downward at ~+0.18 fw on a hard nod (down travel stuck
+                       # at +131 px) while upward it reaches -0.38 fw (full cap)
+                       # - the downward eye geometry compresses ~2x, so the
+                       # down side gets its own half-size range; a natural hard
+                       # down-nod then reaches the same edge boost as up-nods.
+LOOK_PITCH_POS_RATE = 600.0   # px/s slew limit on emitted pitch travel: near the
+                       # boost edge a glitchy landmark frame can jump the target
+                       # ~200 px at once (play18 raw pitch jumps >0.06 fw/frame
+                       # near full nod) - the view glides at <=90 deg/s instead
+                       # of snapping. Ordinary nods never reach this rate.
 LOOK_RATE_RAMP_TAU = 0.45   # seconds for the yaw RATE to ramp up toward its target while a
                        # lean is held (release is instant). Tracky Mouse's joystick mode
                        # ramps speed over 2.5 s of held deflection; eViacam low-passes velocity
@@ -342,7 +354,7 @@ class HeadLook:
             step = off[i] - self.defl[i]
             self.defl[i] += max(-reach, min(reach, step))
         self._set_value()
-        return 0.0, self._pitch_dy(), self._ramped_rate(dt), 0.0
+        return 0.0, self._pitch_dy(dt), self._ramped_rate(dt), 0.0
 
     def _ramped_rate(self, dt: float) -> float:
         """Yaw rate with an attack ramp: while the lean grows or holds, the emitted rate
@@ -388,20 +400,25 @@ class HeadLook:
         trustworthy stretch, not the garbage beyond it."""
         c = self.cfg
         mag = abs(self.defl[1])
-        eff = (mag - c.look_deadzone_y) / (c.look_range_y - c.look_deadzone_y)
+        rng = LOOK_PITCH_RANGE_DOWN if self.defl[1] > 0 else c.look_range_y
+        eff = (mag - c.look_deadzone_y) / (rng - c.look_deadzone_y)
         if eff > 1.0:
             eff = min(LOOK_PITCH_EDGE_MAX, eff + LOOK_PITCH_EDGE_BOOST * (eff - 1.0))
         eff = min(max(eff, 0.0), LOOK_PITCH_EDGE_MAX)
         v = math.copysign(eff * c.look_pitch_follow, self.defl[1])
         return -v if c.look_invert_y else v
 
-    def _pitch_dy(self) -> float:
+    def _pitch_dy(self, dt: float) -> float:
         """This frame's pitch step toward the target. A held nod emits once, then stops:
-        rate pitch instead spun for 12.5 s during one held left-turn (play8)."""
+        rate pitch instead spun for 12.5 s during one held left-turn (play8). The step
+        is slew-limited (LOOK_PITCH_POS_RATE) so glitchy extreme landmarks cannot snap
+        the view; pitch_pos still converges to the target within a few frames."""
         target = self._pitch_target()
-        dy = target - self.pitch_pos
-        self.pitch_pos = target
-        return dy
+        step = target - self.pitch_pos
+        max_step = LOOK_PITCH_POS_RATE * dt
+        step = max(-max_step, min(max_step, step))
+        self.pitch_pos += step
+        return step
 
     def _recenter(self, off: tuple[float, float], dt: float) -> tuple[float, float]:
         """Past the recentre limit the centre follows the head (rate-limited), so a long

@@ -46,13 +46,13 @@ def test_combining_marks_get_dotted_circle(ch, combining):
 
 def test_shift_is_one_shot_and_language_toggle():
     s = kl.KeyboardState()
-    assert s.rows() == kl.TH
+    assert s.rows() == kl.EN            # default English in every mode (play18)
     s.toggle_shift()
-    assert s.rows() == kl.TH_SHIFT
+    assert s.rows() == kl.EN_SHIFT
     s.after_type()
-    assert s.rows() == kl.TH
-    s.toggle_language()
     assert s.rows() == kl.EN
+    s.toggle_language()
+    assert s.rows() == kl.TH
 
 
 # --- Executor ---------------------------------------------------------------

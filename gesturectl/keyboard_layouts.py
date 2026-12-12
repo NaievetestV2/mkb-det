@@ -28,7 +28,8 @@ def key_label(ch: str) -> str:
 
 @dataclass
 class KeyboardState:
-    thai: bool = True
+    thai: bool = False     # starts English in every mode (play18 user request);
+                           # the ไทย/EN button toggles Thai when wanted
     shift: bool = False
 
     def rows(self) -> tuple[str, ...]:

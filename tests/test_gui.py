@@ -38,11 +38,13 @@ def pump(root, seconds=0.3):
 
 # --- VirtualKeyboard (recorded output) ----------------------------------------
 def test_keyboard_builds_all_keys_and_types(root):
-    from gesturectl.keyboard_layouts import TH
+    from gesturectl.keyboard_layouts import EN, TH
     from gesturectl.virtual_keyboard import VirtualKeyboard
     rec = RecordingBackend()
     kb = VirtualKeyboard(root, rec)
     assert not kb.visible()
+    assert len(kb.buttons) == sum(map(len, EN)) + 5    # default English in every mode
+    kb.buttons["ไทย/EN"].invoke()                        # switch to Thai for the rest
     assert len(kb.buttons) == sum(map(len, TH)) + 5
     assert kb.buttons["ั"].cget("text") == "◌ั"
     kb.buttons["ก"].invoke()

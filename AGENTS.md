@@ -454,6 +454,18 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   band; inventory moved off bare-thumb to `thumb+middle` (bare thumb fired whenever
   a fist formed/opened, opening inventory constantly). Test:
   `test_ring_and_pinky_count_extended_at_relaxed_curls`.
+- **play18 follow-ups:** on-screen keyboard defaults to English (`KeyboardState.thai
+  = False`; the ไทย/EN button still toggles). Pitch: replaying play18, looking UP
+  already reached the 2.9x cap (−580 px) but DOWN stuck at +131 px (~20°) — the
+  eye-line measure saturates downward at ~+0.18 fw (hard-nod max) while upward
+  travels to −0.38 fw, and raw pitch jumps >0.06 fw/frame near full nod (the
+  "glitches out at 80 degrees" zone the user reported). Fix: `_pitch_target` uses
+  an asymmetric down range `LOOK_PITCH_RANGE_DOWN` 0.11 fw so a natural hard
+  down-nod reaches the same edge cap, plus a pitch-travel slew limit
+  `LOOK_PITCH_POS_RATE` 600 px/s in `_pitch_dy` so glitch frames glide instead of
+  snapping. Replay of the same play18 recording: down travel +131 → +422 px on
+  brief glances (a held hard nod reaches the cap, per
+  `test_hard_nod_past_the_comfort_range_keeps_gaining_pitch_travel`).
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

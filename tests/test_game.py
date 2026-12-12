@@ -16,7 +16,7 @@ from gesturectl.config import Config
 from gesturectl.detector import AirObservation
 from gesturectl.game_control import (HeadLook, GameControl, GamepadControl, PoseAction,
                                      LOOK_FACE_GAP, LOOK_PITCH_EDGE_BOOST, LOOK_PITCH_EDGE_MAX,
-                                     assign_players, stick_vector)
+                                     LOOK_PITCH_RANGE_DOWN, assign_players, stick_vector)
 from gesturectl.gamepad import NEUTRAL, PadState, RecordingGamepad
 from gesturectl.head import head_angles
 from gesturectl.hotkeys import GlobalHotkeys
@@ -213,10 +213,10 @@ def test_nodding_pitches_the_view_and_stays_there():
     cfg = Config()
     look, t = calibrated(cfg)
     nod = cfg.look_deadzone_y + 0.5 * (cfg.look_range_y - cfg.look_deadzone_y)
-    _, ty, v, t = follow(look, synth.face(nose=(0, nod * FW)), t0=t)
-    assert ty == pytest.approx(0.5 * cfg.look_pitch_follow, rel=0.15)   # pitched halfway
+    _, ty, v, t = follow(look, synth.face(nose=(0, -nod * FW)), t0=t)    # up-nod (down has its own range)
+    assert ty == pytest.approx(-0.5 * cfg.look_pitch_follow, rel=0.15)  # pitched halfway up
     assert v == (0.0, 0.0)                                               # follow, not rate
-    _, ty2, _, _ = follow(look, synth.face(nose=(0, nod * FW)), t0=t)    # nod held still...
+    _, ty2, _, _ = follow(look, synth.face(nose=(0, -nod * FW)), t0=t)   # nod held still...
     assert abs(ty2) < 5                                                  # ...view stays put
 
 
@@ -242,7 +242,7 @@ def test_view_stops_when_the_head_comes_back_to_neutral():
     steady rate, head back at centre = stopped within a few frames of slew."""
     cfg = Config()
     look, t = calibrated(cfg)
-    _, ty, v, t = follow(look, synth.face(nose=(0, 0.5 * FW)), t0=t)       # nod past the pitch range
+    _, ty, v, t = follow(look, synth.face(nose=(0, 0.5 * FW)), frames=90, t0=t)   # nod past the pitch range
     # past look_range_y the edge boost keeps gaining travel, capped at EDGE_MAX x follow
     assert ty == pytest.approx(LOOK_PITCH_EDGE_MAX * cfg.look_pitch_follow, rel=0.1) and v == (0.0, 0.0)
     *_, v, t = follow(look, synth.face(), frames=30, t0=t)           # head back at centre
@@ -401,14 +401,15 @@ def test_hard_nod_past_the_comfort_range_keeps_gaining_pitch_travel():
     down even more") - capped at LOOK_PITCH_EDGE_MAX x follow."""
     cfg = Config()
     look, t = calibrated(cfg)
-    follow(look, synth.face(nose=(0, cfg.look_range_y * FW)), t0=t)      # nod exactly at the range
+    *_, t = follow(look, synth.face(nose=(0, -cfg.look_range_y * FW)), t0=t)   # up-nod at the range
+    assert look.pitch_pos == pytest.approx(-cfg.look_pitch_follow, rel=0.1)
+    # down side: the eye-pitch measure saturates near +0.18 fw (play18), so its
+    # range is half-size - a natural hard down-nod already reaches the edge cap,
+    # while a nod at the down-range itself sits at plain follow on that range.
+    *_, t = follow(look, synth.face(nose=(0, 0.18 * FW)), frames=90, t0=t)
+    assert look.pitch_pos == pytest.approx(LOOK_PITCH_EDGE_MAX * cfg.look_pitch_follow, rel=0.1)
+    *_, t = follow(look, synth.face(nose=(0, LOOK_PITCH_RANGE_DOWN * FW)), frames=60, t0=t)
     assert look.pitch_pos == pytest.approx(cfg.look_pitch_follow, rel=0.1)
-    hard = cfg.look_range_y + 0.5 * (cfg.look_range_y - cfg.look_deadzone_y)   # eff_raw 1.5
-    follow(look, synth.face(nose=(0, hard * FW)), frames=60, t0=t)       # harder: more travel
-    expect = (1.5 + LOOK_PITCH_EDGE_BOOST * 0.5) * cfg.look_pitch_follow  # below the cap
-    assert look.pitch_pos == pytest.approx(expect, rel=0.1)
-    follow(look, synth.face(nose=(0, -hard * FW)), frames=90, t0=t)      # hard up-nod: symmetric
-    assert look.pitch_pos == pytest.approx(-expect, rel=0.1)
 
 
 def test_gui_cursor_mode_steers_the_pointer_and_suppresses_walking():
@@ -546,9 +547,9 @@ def test_yaw_eases_off_at_full_pitch():
     feet; the yaw rate is damped there (gimbal zone), full rate at level pitch."""
     cfg = Config()
     look, t = calibrated(cfg)
-    *_, v, _ = follow(look, synth.face(nose=(-0.3 * FW, cfg.look_range_y * FW)), t0=t)   # yawed + fully nodded
-    assert look.pitch_pos == pytest.approx(cfg.look_pitch_follow, abs=5)
-    assert 0 < v[0] < 0.5 * cfg.look_speed
+    *_, v, _ = follow(look, synth.face(nose=(-0.3 * FW, 0.5 * FW)), frames=90, t0=t)   # yawed + fully nodded down
+    assert look.pitch_pos == pytest.approx(LOOK_PITCH_EDGE_MAX * cfg.look_pitch_follow, abs=5)
+    assert v[0] == pytest.approx(0, abs=1)     # fully damped at the clamp - clamped, never reversed
 
 
 def test_pitch_measure_ignores_the_yaw_droop():
