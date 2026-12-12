@@ -1,6 +1,7 @@
 """Tk diagram of the imaginary gamepad (shown in the gamepad-mode window).
 
-A white Xbox-style controller silhouette (user reference, play18) with
+A white PS-layout controller silhouette (D-pad top-left, both sticks
+along the bottom - the user's physical pad, play18) with
 the grip annotations printed under it (thumb = stick, squeeze middle =
 trigger, press index = bumper, thumb quadrant-press = face/D-pad, open
 hand = Start/Back), drawn live from each player's PadState: stick caps
@@ -29,8 +30,8 @@ _PAD_H = 234
 _STICK_TRAVEL = 11.0      # px the stick cap moves at full deflection
 _TRIGGER_H = 18.0         # px trigger tab height at full press
 
-_LS_C = (98, 92)
-_RS_C = (214, 156)
+_LS_C = (118, 160)    # PS-style layout like the user's physical pad: D-pad
+_RS_C = (232, 160)    # top-left, both sticks along the bottom, face top-right
 
 
 class PadView(tk.Frame):
@@ -87,14 +88,14 @@ class PadView(tk.Frame):
             cv.create_oval(x - 29, y - 29, x + 29, y + 29, outline=DARK, width=2, fill=BODY_L)
             it[key] = cv.create_oval(x - 18, y - 18, x + 18, y + 18,
                                      outline=DARK, fill=STICK_L)
-        # D-pad in its circular well (left cluster, Xbox layout)
-        x, y = at(128, 152)
+        # D-pad in its circular well (top-left cluster, PS-style layout)
+        x, y = at(92, 96)
         cv.create_oval(x - 26, y - 26, x + 26, y + 26, outline=DARK, width=2, fill=BODY_L)
         it["dpad"] = {
-            "up": cv.create_rectangle(*(ox + 119, 130, ox + 137, 148), outline=DARK, fill=ELEM_L),
-            "down": cv.create_rectangle(*(ox + 119, 156, ox + 137, 174), outline=DARK, fill=ELEM_L),
-            "left": cv.create_rectangle(*(ox + 106, 143, ox + 124, 161), outline=DARK, fill=ELEM_L),
-            "right": cv.create_rectangle(*(ox + 132, 143, ox + 150, 161), outline=DARK, fill=ELEM_L),
+            "up": cv.create_rectangle(*(ox + 83, 74, ox + 101, 92), outline=DARK, fill=ELEM_L),
+            "down": cv.create_rectangle(*(ox + 83, 100, ox + 101, 118), outline=DARK, fill=ELEM_L),
+            "left": cv.create_rectangle(*(ox + 70, 87, ox + 88, 105), outline=DARK, fill=ELEM_L),
+            "right": cv.create_rectangle(*(ox + 96, 87, ox + 114, 105), outline=DARK, fill=ELEM_L),
         }
         # face buttons (right cluster: Y top, B right, A bottom, X left)
         it["buttons"] = {}
@@ -107,7 +108,7 @@ class PadView(tk.Frame):
         # centre buttons: Back / Guide / Start
         for key, cx, label, r in (("back", 142, "Back", 8), ("guide", 170, "mkb", 14),
                                   ("start", 198, "Start", 8)):
-            x, y = at(cx, 88 if key == "guide" else 100)
+            x, y = at(cx, 84 if key == "guide" else 92)
             it[key] = cv.create_oval(x - r, y - r, x + r, y + r, outline=DARK, fill=BODY_L)
             if key == "guide":
                 cv.create_text(x, y, text=label, fill=DARK, font=("TkDefaultFont", 8, "bold"))

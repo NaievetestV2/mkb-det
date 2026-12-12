@@ -72,7 +72,7 @@ def test_pad_view_shows_live_state_and_calibration_hint(root):
     v.set_state(0, PadState(lx=1.0, ly=-1.0, lt=0.5, buttons=frozenset({"a", "lb", "up"})))
     it = v._items[0]
     x1, y1, x2, y2 = v._cv.coords(it["ls"])
-    assert (x1 + x2) / 2 == 98 + 11 and (y1 + y2) / 2 == 92 - 11   # stick fully right+up
+    assert (x1 + x2) / 2 == 118 + 11 and (y1 + y2) / 2 == 160 - 11  # stick fully right+up
     assert v._cv.itemcget(it["buttons"]["a"], "fill") == ACCENT
     assert v._cv.itemcget(it["lb"], "fill") == ACCENT
     assert v._cv.itemcget(it["dpad"]["up"], "fill") == ACCENT
@@ -83,7 +83,7 @@ def test_pad_view_shows_live_state_and_calibration_hint(root):
     it1 = v._items[1]
     assert v._cv.itemcget(it1["hint"], "state") == "normal"
     x1, _, x2, _ = v._cv.coords(it1["ls"])
-    assert (x1 + x2) / 2 == 98 + _PAD_W          # calibrating: neutral, state ignored
+    assert (x1 + x2) / 2 == 118 + _PAD_W         # calibrating: neutral, state ignored
 
 
 # --- real X11 input through pynput -------------------------------------------

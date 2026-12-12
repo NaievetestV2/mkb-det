@@ -519,7 +519,13 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   names; Xbox VID/PID on the local evdev pad and vgamepad on Windows; diagram
   redrawn to the Xbox silhouette layout per the user's reference image). The
   Bluetooth pad stays generic HID — Android/Windows/Linux hosts accept it as a
-  gamepad, iOS does not (see Multi-person section).
+  gamepad, iOS does not (see Multi-person section). Follow-up same session: user
+  confirmed RB fixed; diagram redrawn again to their physical pad's PS layout
+  (D-pad top-left, sticks bottom — the first redraw had Xbox-asymmetric sticks,
+  which read as "right stick swapped with the arrows"); stick travel shortened
+  again (`stick_range` 0.13→0.10, deadzone 0.03→0.02) after "thumb has to reach
+  too far for the left joystick" — if a specific direction is still far, suspect
+  2D projection of forward pushes and add per-axis gain next.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

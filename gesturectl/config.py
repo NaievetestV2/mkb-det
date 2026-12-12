@@ -106,9 +106,9 @@ class Config:
     look_invert_y: bool = False
     walk_deadzone: float = 0.35  # left hand offset from its rest place (face widths) before walking
     walk_range: float = 1.0      # (game mode) hand offset that counts as a full push
-    stick_deadzone: float = 0.03 # gamepad: thumb offset (hand sizes) that does nothing
-    stick_range: float = 0.13    # gamepad: thumb offset that gives a full stick (was 0.22:
-                                 # play18 user had to stretch the thumb far for stick travel)
+    stick_deadzone: float = 0.02 # gamepad: thumb offset (hand sizes) that does nothing
+    stick_range: float = 0.10    # gamepad: thumb offset that gives a full stick (0.22 -> 0.13
+                                 # -> 0.10: play18 user still had to stretch the left thumb far)
     trigger_range: float = 20.0  # gamepad: extra MIDDLE bend (degrees) beyond grip rest for a
                                  # full trigger (plus PAD_TRIGGER_DEAD). Was 70: a gripped
                                  # middle finger is already near its curl limit and squeezing

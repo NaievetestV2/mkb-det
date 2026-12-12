@@ -884,7 +884,7 @@ def test_gamepad_thumbs_are_the_sticks():
 
 
 def test_gamepad_small_thumb_wobble_is_ignored():
-    d = pad().frame(left=grip(), n=10).frame(left=grip(thumb=(0.02, 0.02)), n=1)
+    d = pad().frame(left=grip(), n=10).frame(left=grip(thumb=(0.01, 0.01)), n=1)
     assert (last_state(d).lx, last_state(d).ly) == (0.0, 0.0)
 
 
