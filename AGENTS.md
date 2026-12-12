@@ -424,6 +424,26 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   synthetic core motion while locked, so "position didn't move" does NOT detect
   lock — the user's eyes (no cursor visible + view rotates) do. Synthetic XTest
   clicks also do not engage GLFW pointer lock; a physical click does.
+- **play15 live (user: "first success in ages" on the uinput path):** feel verdicts —
+  yaw ~6% slow (→ `look_speed` 276), pitch travel too small at hard nods (→ edge boost
+  in `_pitch_target`: past `look_range_y` travel keeps growing at
+  `LOOK_PITCH_EDGE_BOOST` 0.5/unit to a `LOOK_PITCH_EDGE_MAX` 1.5x cap ≈45° at a full
+  hard nod; the `LOOK_YAW_VALID` freeze still guards true breakage), Esc made easier
+  (left V-sign `index+middle` also taps Esc beside thumb+pinky). **GUI-cursor mode +
+  on-screen keyboard (new, user-requested):** left `middle+ring` toggles
+  `GameControl.gui_mode` — head deflection drives the pointer at `GUI_CURSOR_SPEED`
+  1100 px/s (expo), pitch-follow dy suppressed (pitch_pos still tracks internally, so
+  exit has no jump), walk/sprint suppressed (sneak kept for shift-click), right-hand
+  click/scroll poses unchanged (fist = click/drag, index = right-click). Left
+  `thumb+index` toggles the existing `VirtualKeyboard` popup, which types into the
+  focused window without stealing focus (x11-override-redirect) — inventory clicking,
+  creative-menu search typing and chat all work head-only. Must keep working on
+  Windows and in browser clones (EaglercraftX/mcraft.fun): uinput is Linux-only and
+  the pynput fallback there is honest (SendInput relative on Windows, Quartz on
+  macOS); menus unlock the pointer in browsers too, and browser Esc rides
+  pointer-lock exit. Tests: `test_hard_nod_past_the_comfort_range_keeps_gaining_pitch_travel`,
+  `test_gui_cursor_mode_steers_the_pointer_and_suppresses_walking`,
+  `test_gui_keyboard_pose_and_easy_esc_pose`.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

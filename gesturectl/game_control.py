@@ -13,7 +13,12 @@ game mode (keyboard + mouse):
 * Left hand  - walking. Where the left hand is, measured from the face in face
   widths, compared with its rest place (learnt when the hand first appears):
   up/down/left/right of it -> W/S/A/D. Any left-hand pose walks; fist = sprint,
-  index = sneak; a few poses are menu keys (inventory, camera view, pause, chat).
+  index = sneak; a few poses are menu keys (inventory, camera view, pause, chat,
+  GUI-cursor toggle, on-screen keyboard). GUI-cursor mode ("gui" pose) steers the
+  mouse pointer with the head for inventory/chat/menus - in desktop games and in
+  browser ones (EaglercraftX, mcraft.fun) alike, where the pointer is unlocked in
+  menus and honest relative motion (uinput on Linux, SendInput/Quartz elsewhere)
+  moves it like a real mouse.
 * Right hand - actions: fist = attack/mine (held), point = use/place, V = jump...
 
 gamepad mode ("imaginary controller"): hold your hands as if holding a DualSense.
@@ -33,7 +38,7 @@ from statistics import median
 from typing import Sequence
 
 from .commands import (Command, KeyDown, KeyUp, LookVelocity, MouseDown, MouseUp, PadUpdate,
-                       Scroll, Tap)
+                       Scroll, Tap, ToggleKeyboard)
 from .config import Config
 from .detector import AirObservation, face_width
 from .game_keymap import action_keys
@@ -178,6 +183,14 @@ LOOK_SLEW_RATE = 1.5   # face widths per second the (slew-limited) yaw deflectio
 LOOK_PITCH_SLEW_RATE = 0.8   # pitch deflection slew (fw/s): slower than yaw because the
                        # pitch measure whips at extreme poses (play9: raw pitch swung
                        # 0.25->0.53 fw in 0.6 s at yaw ~-1.1) and a nod never needs faster.
+LOOK_PITCH_EDGE_BOOST = 0.5  # extra pitch-travel fraction per unit of nod past
+                       # look_range_y (see _pitch_target): a hard nod toward the
+                       # detection limit should keep gaining view pitch, not
+                       # saturate at the comfort range (play15 live request).
+LOOK_PITCH_EDGE_MAX = 1.5    # cap on the pitch target as a share of
+                       # look_pitch_follow: 1.5 x 200 px = 300 px = ~45 deg at
+                       # 0.15 deg/px, still clear of Minecraft's +-89 deg clamp.
+                       # Ordinary nods (inside the range) are unchanged.
 LOOK_RATE_RAMP_TAU = 0.45   # seconds for the yaw RATE to ramp up toward its target while a
                        # lean is held (release is instant). Tracky Mouse's joystick mode
                        # ramps speed over 2.5 s of held deflection; eViacam low-passes velocity
@@ -218,6 +231,12 @@ LOOK_RECENTRE_CHASE = 0.25   # face widths per second the neutral follows the po
 LOOK_RECENTRE_INNER = 0.35   # where the neutral settles after a chase, as a share of the
                        # active range above the deadband: past the deadband (so the turn
                        # continues at a gentle rate), well short of full deflection.
+GUI_CURSOR_SPEED = 1100.0    # px/s pointer speed at full head deflection in GUI-cursor
+                       # mode (GameControl.gui_mode, toggled by the "gui" pose):
+                       # fast enough to cross a game window in ~1 s, expo-shaped
+                       # near centre so menu aim stays controllable. In menus the
+                       # pointer is unlocked, so honest relative deltas (uinput on
+                       # Linux, SendInput/Quartz elsewhere) move it like a mouse.
 
 
 class HeadLook:
@@ -354,10 +373,20 @@ class HeadLook:
 
     def _pitch_target(self) -> float:
         """Where the pitch follow wants the view (px from level) for the current nod:
-        0 inside the deadband, look_pitch_follow at/past look_range_y, linear between."""
+        0 inside the deadband, linear to look_pitch_follow at look_range_y, and past
+        it the travel keeps growing with an edge boost (capped at
+        LOOK_PITCH_EDGE_MAX x follow): a hard nod toward the detection limit is
+        exactly where the user wants MORE view pitch, not a saturated ceiling
+        (play15 live: "if I nod when detection is about to break it should go up
+        or down even more"). The valid-range freeze still stops following at
+        truly broken poses (LOOK_YAW_VALID), so the boost zone is the last
+        trustworthy stretch, not the garbage beyond it."""
         c = self.cfg
         mag = abs(self.defl[1])
-        eff = min(1.0, max(0.0, (mag - c.look_deadzone_y) / (c.look_range_y - c.look_deadzone_y)))
+        eff = (mag - c.look_deadzone_y) / (c.look_range_y - c.look_deadzone_y)
+        if eff > 1.0:
+            eff = min(LOOK_PITCH_EDGE_MAX, eff + LOOK_PITCH_EDGE_BOOST * (eff - 1.0))
+        eff = min(max(eff, 0.0), LOOK_PITCH_EDGE_MAX)
         v = math.copysign(eff * c.look_pitch_follow, self.defl[1])
         return -v if c.look_invert_y else v
 
@@ -445,6 +474,20 @@ class HeadLook:
         return self.head.value
 
 
+def _gui_axis(deflection: float, dead: float, rng: float) -> float:
+    """GUI-cursor mode: head deflection (fw) -> pointer velocity (px/s).
+
+    Same deadband as look, then a gentle expo to GUI_CURSOR_SPEED at full
+    range: crossing a window at look_speed would crawl, and a saturating
+    linear map would park the pointer at the screen edge on any hard lean.
+    """
+    mag = abs(deflection)
+    if mag <= dead:
+        return 0.0
+    frac = min(1.0, (mag - dead) / max(rng - dead, 1e-9)) ** 1.2
+    return math.copysign(frac * GUI_CURSOR_SPEED, deflection)
+
+
 class GameControl:
     """Keyboard + mouse output."""
 
@@ -459,6 +502,8 @@ class GameControl:
         self.buttons: list[str] = []      # mouse buttons this controller holds down
         self.velocity = (0.0, 0.0)        # continuous turn speed sent last (pixels per second)
         self.walk_held: set[str] = set()
+        self.gui_mode = False             # head steers the GUI pointer (inventory/chat/
+                                          # menus) instead of the view; "gui" pose toggles
 
     def recalibrate(self) -> None:
         self.look.recalibrate()
@@ -484,21 +529,35 @@ class GameControl:
     def update(self, obs: AirObservation | None, size: tuple[int, int], t: float) -> list[Command]:
         obs = obs or AirObservation()
         dx, dy, vx, vy = self.look.update(obs.face, t)
+        if self.gui_mode and self.look.defl is not None:
+            # menus/GUI: the head is a pointer, not a view stick (see gui_mode).
+            # dy is dropped: pitch_pos still tracks its target inside HeadLook,
+            # so leaving this mode resumes the follow with no jump.
+            vx = _gui_axis(self.look.defl[0], self.cfg.look_deadzone, self.cfg.look_range)
+            vy = _gui_axis(self.look.defl[1], self.cfg.look_deadzone_y, self.cfg.look_range_y)
+            dy = 0.0
         self.velocity = (vx, vy)
         out: list[Command] = [LookVelocity(vx, vy, dx, dy)]   # every frame: keeps the pump alive
 
         lp, rp = obs.hands.get("left"), obs.hands.get("right")
         la, ledge = self.left.update(self.left_pose.update(lp, obs.world.get("left")), t)
         ra, redge = self.right.update(self.right_pose.update(rp, obs.world.get("right")), t)
-        offset = self.stick.update(lp, obs.face, la in WALK_ACTIONS)
+        offset = self.stick.update(lp, obs.face, la in WALK_ACTIONS and not self.gui_mode)
         want_keys: list[str] = []
         want_buttons: list[str] = []
         for action, edge in ((la, ledge), (ra, redge)):
-            if action in WALK_ACTIONS:
-                want_keys += self._walk_keys(offset)
-                if action == "sprint":
+            if action == "gui":
+                if edge:
+                    self.gui_mode = not self.gui_mode
+            elif action == "keyboard":
+                if edge:
+                    out.append(ToggleKeyboard())
+            elif action in WALK_ACTIONS:
+                if not self.gui_mode:     # no walking while steering a menu pointer
+                    want_keys += self._walk_keys(offset)
+                if action == "sprint" and not self.gui_mode:
                     want_keys.append(self.cfg.sprint_key)
-                elif action == "sneak":
+                elif action == "sneak":   # sneak (shift) still works: shift-click stacks
                     want_keys.append(self.cfg.sneak_key)
             elif action.startswith("key:"):
                 want_keys += action_keys(action)
@@ -524,6 +583,7 @@ class GameControl:
         out += [KeyUp(k) for k in reversed(self.keys)]
         out += [MouseUp(b) for b in reversed(self.buttons)]
         self.keys, self.buttons, self.walk_held = [], [], set()
+        self.gui_mode = False
         self.velocity = (0.0, 0.0)
         self.left.reset()
         self.right.reset()
@@ -542,6 +602,8 @@ class GameControl:
         else:
             look = (f"look x {self.look.value[0]:+.2f} y {self.look.value[1]:+.2f} "
                     f"(+-1 = full rate, past it recentres)")
+            if self.gui_mode:
+                look = "GUI CURSOR (head moves pointer) " + look
         rest = "learning rest place" if self.stick.rest is None else (
             f"offset x {self.stick.offset[0]:+.2f} y {self.stick.offset[1]:+.2f}")
         return [f"mode: game   {look}",

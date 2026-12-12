@@ -41,8 +41,11 @@ GAME_LEFT_DEFAULT: dict[str, str] = {        # movement + menus ("left hand on W
     "thumb": "tap:e",                        # inventory
     "pinky": "tap:f5",                       # camera view
     "thumb+pinky": "tap:esc",                # pause menu
+    "index+middle": "tap:esc",               # pause menu (easy V-sign alternative, play15)
     "index": "sneak",                        # walk while sneaking
     "index+pinky": "tap:t",                  # chat
+    "middle+ring": "gui",                    # toggle GUI cursor mode (head = pointer)
+    "thumb+index": "keyboard",               # toggle on-screen keyboard popup
 }
 GAME_RIGHT_DEFAULT: dict[str, str] = {       # actions ("right hand on the mouse")
     "open": "rest",
@@ -61,7 +64,7 @@ PAD_FINGERS = ("index", "middle", "ring", "pinky", "open")
 PAD_LEFT_DEFAULT: dict[str, str] = {"index": "lb", "middle": "x", "pinky": "y", "open": "back"}
 PAD_RIGHT_DEFAULT: dict[str, str] = {"index": "rb", "middle": "a", "pinky": "b", "open": "start"}
 
-GAME_SIMPLE = ("rest", "walk", "sprint", "sneak")
+GAME_SIMPLE = ("rest", "walk", "sprint", "sneak", "gui", "keyboard")
 
 
 def validate_game_action(action: str) -> None:

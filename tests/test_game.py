@@ -11,12 +11,12 @@ import synth
 from conftest import ROOT
 from gesturectl import game_keymap as gk
 from gesturectl.commands import (KeyDown, KeyUp, LookVelocity, MouseDown, MouseUp, MoveBy,
-                                 PadUpdate, Scroll,
-                                 Tap)
+                                 PadUpdate, Scroll, Tap, ToggleKeyboard)
 from gesturectl.config import Config
 from gesturectl.detector import AirObservation
 from gesturectl.game_control import (HeadLook, GameControl, GamepadControl, PoseAction,
-                                     LOOK_FACE_GAP, assign_players, stick_vector)
+                                     LOOK_FACE_GAP, LOOK_PITCH_EDGE_MAX, assign_players,
+                                     stick_vector)
 from gesturectl.gamepad import NEUTRAL, PadState, RecordingGamepad
 from gesturectl.head import head_angles
 from gesturectl.hotkeys import GlobalHotkeys
@@ -243,7 +243,8 @@ def test_view_stops_when_the_head_comes_back_to_neutral():
     cfg = Config()
     look, t = calibrated(cfg)
     _, ty, v, t = follow(look, synth.face(nose=(0, 0.5 * FW)), t0=t)       # nod past the pitch range
-    assert ty == pytest.approx(cfg.look_pitch_follow, rel=0.1) and v == (0.0, 0.0)
+    # past look_range_y the edge boost keeps gaining travel, capped at EDGE_MAX x follow
+    assert ty == pytest.approx(LOOK_PITCH_EDGE_MAX * cfg.look_pitch_follow, rel=0.1) and v == (0.0, 0.0)
     *_, v, t = follow(look, synth.face(), frames=30, t0=t)           # head back at centre
     assert v[0] == pytest.approx(0, abs=1) and v[1] == pytest.approx(0, abs=1)
     assert abs(look.value[1]) < 0.05                                 # stopped, nothing parked
@@ -393,6 +394,54 @@ def test_a_settled_pitch_posture_within_the_sink_guard_becomes_neutral():
     assert abs(look.pitch_pos) < 5                      # view back at level in the settled posture
 
 
+def test_hard_nod_past_the_comfort_range_keeps_gaining_pitch_travel():
+    """Play15 live request: ordinary nods follow as before, but a hard nod toward the
+    detection limit must keep gaining view pitch instead of saturating at
+    look_range_y ("if I nod when detection is about to break it should go up or
+    down even more") - capped at LOOK_PITCH_EDGE_MAX x follow."""
+    cfg = Config()
+    look, t = calibrated(cfg)
+    follow(look, synth.face(nose=(0, cfg.look_range_y * FW)), t0=t)      # nod exactly at the range
+    assert look.pitch_pos == pytest.approx(cfg.look_pitch_follow, rel=0.1)
+    hard = cfg.look_range_y + 0.5 * (cfg.look_range_y - cfg.look_deadzone_y)
+    follow(look, synth.face(nose=(0, hard * FW)), frames=60, t0=t)       # harder: more travel
+    assert look.pitch_pos == pytest.approx(LOOK_PITCH_EDGE_MAX * cfg.look_pitch_follow, rel=0.1)
+    follow(look, synth.face(nose=(0, -hard * FW)), frames=90, t0=t)      # hard up-nod: symmetric
+    assert look.pitch_pos == pytest.approx(-LOOK_PITCH_EDGE_MAX * cfg.look_pitch_follow, rel=0.1)
+
+
+def test_gui_cursor_mode_steers_the_pointer_and_suppresses_walking():
+    """Inventory/chat navigation (play15): the "gui" pose toggles a mode where head
+    deflection drives the pointer (LookVelocity at cursor gain, no pitch follow dy)
+    and the walk stick is suppressed - right-hand clicks/scrolls still work."""
+    d = game()
+    d.frame(face=FACE, n=40)
+    d.frame(left=synth.pose("middle+ring"), face=FACE, n=30)
+    assert d.c.gui_mode
+    d.clear()
+    d.frame(face=synth.face(nose=(-0.4 * FW, 0.2 * FW)), n=10)           # head turned + nodded
+    lv = [c for c in d.out if isinstance(c, LookVelocity)]
+    assert lv[-1].vx > 100 and lv[-1].vy > 0 and lv[-1].dy == 0
+    d.clear()
+    d.frame(left=walk_hand(dy=-0.9), face=FACE, n=15)                    # stick pushed "forward"
+    assert not [c for c in d.inputs() if isinstance(c, KeyDown)]         # ...but no walking keys
+    d.frame(face=FACE, n=5)
+    d.frame(left=synth.pose("middle+ring"), face=FACE, n=30)             # toggle back off
+    assert not d.c.gui_mode
+
+
+def test_gui_keyboard_pose_and_easy_esc_pose():
+    """Left thumb+index toggles the on-screen keyboard (chat/search typing in GUIs);
+    left index+middle (an easy V) is the alternative Esc beside thumb+pinky."""
+    d = game()
+    d.frame(face=FACE, n=40)
+    d.frame(left=synth.pose("thumb+index"), face=FACE, n=30)
+    assert any(isinstance(c, ToggleKeyboard) for c in d.out)
+    d.clear()
+    d.frame(left=synth.pose("index+middle"), face=FACE, n=30)
+    assert Tap("esc") in d.out
+
+
 def test_a_turn_held_far_keeps_turning_at_near_full_rate():
     """Holding the head far turned (inside the valid range) is how a long turn is asked
     for on the wide grid: the deflection stays near the top of the range and the view
@@ -470,7 +519,7 @@ def test_yaw_eases_off_at_full_pitch():
     cfg = Config()
     look, t = calibrated(cfg)
     *_, v, _ = follow(look, synth.face(nose=(-0.3 * FW, 0.5 * FW)), t0=t)   # yawed + fully nodded
-    assert look.pitch_pos == pytest.approx(cfg.look_pitch_follow, abs=5)
+    assert look.pitch_pos == pytest.approx(LOOK_PITCH_EDGE_MAX * cfg.look_pitch_follow, abs=5)
     assert 0 < v[0] < 0.5 * cfg.look_speed
 
 

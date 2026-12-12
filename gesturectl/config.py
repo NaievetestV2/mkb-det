@@ -71,8 +71,10 @@ class Config:
     look_deadzone_y: float = 0.03  # pitch safe zone (eye-based fw, ~6 deg): pitch fw-per-
                                   # degree is ~2.4x smaller than yaw, so a shared deadband
                                   # would leave pitch dead for ordinary small nods
-    look_speed: float = 260.0    # mouse pixels per second of yaw turning at full deflection
-                                 # (a ~65 deg lean; ~39 deg/s at the user's true MC sens
+    look_speed: float = 276.0    # mouse pixels per second of yaw turning at full deflection
+                                 # (a ~65 deg lean; ~41 deg/s at the user's true MC sens;
+                                 # 260 + 6% per the play15-live verdict "6% faster might
+                                 # be the perfect spot" once delivery went honest)
                                  # 0.15 deg/px, options.txt mouseSensitivity 0.5).
                                  # Until play14-live these px were DELIVERED through
                                  # pynput's X11 absolute warp, which pointer-lock
