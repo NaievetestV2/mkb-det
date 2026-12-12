@@ -14,6 +14,7 @@ Exit codes: 0 ok, 1 runtime error, 2 model/config/gamepad problem, 3 camera prob
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -47,6 +48,11 @@ def parse_args(argv=None) -> argparse.Namespace:
                      help="learn your handwriting: write each of CHARS once, in order")
     p.add_argument("--record", type=Path, metavar="FILE",
                    help="air/game/gamepad: save the landmarks (no images) to FILE for replay")
+    p.add_argument("--remote-detect", metavar="HOST:PORT",
+                   help="run detection on another PC (tools/remote_detect_server.py there); "
+                        "camera and all output stay here air/game/gamepad modes")
+    p.add_argument("--remote-token", default="",
+                   help="shared secret for --remote-detect (default: MKB_DETECT_TOKEN env)")
     pad = p.add_argument_group("gamepad mode")
     pad.add_argument("--players", type=int, choices=(1, 2, 3, 4), default=1,
                      help="how many people get their own pad (default 1)")
@@ -123,15 +129,35 @@ def main(argv=None) -> int:
         except GamepadUnavailable as exc:
             print(exc, file=sys.stderr)
             return 2
-    backend_name = choose_backend(args.backend)
-    if backend_name == "opencv":
-        print("landmarks: OpenCV backend (this CPU has no AVX, or --backend opencv)")
-    try:
-        detector = make_detector(args.mode, args.models, backend_name, cfg.swap_hands,
-                                 num_people=args.players if args.mode == "gamepad" else 1)
-    except ModelMissingError as exc:
-        print(exc, file=sys.stderr)
-        return 2
+    if args.remote_detect:
+        if args.mode not in ("air", "game", "gamepad"):
+            print("--remote-detect works in air, game and gamepad modes", file=sys.stderr)
+            return 2
+        host, _, port = args.remote_detect.rpartition(":")
+        token = args.remote_token or os.environ.get("MKB_DETECT_TOKEN", "")
+        if not host or not port.isdigit() or not token:
+            print("--remote-detect needs HOST:PORT and --remote-token/MKB_DETECT_TOKEN",
+                  file=sys.stderr)
+            return 2
+        from gesturectl.remote_detect import RemoteDetector
+        try:
+            detector = RemoteDetector(host, int(port), token, args.mode,
+                                      swap_hands=cfg.swap_hands,
+                                      num_people=args.players if args.mode == "gamepad" else 1)
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"remote detector: {exc}", file=sys.stderr)
+            return 2
+        print(f"landmarks: remote detector at {host}:{port} (camera/output stay local)")
+    else:
+        backend_name = choose_backend(args.backend)
+        if backend_name == "opencv":
+            print("landmarks: OpenCV backend (this CPU has no AVX, or --backend opencv)")
+        try:
+            detector = make_detector(args.mode, args.models, backend_name, cfg.swap_hands,
+                                     num_people=args.players if args.mode == "gamepad" else 1)
+        except ModelMissingError as exc:
+            print(exc, file=sys.stderr)
+            return 2
     try:
         camera = Camera(args.camera, args.width, args.height)
     except CameraError as exc:

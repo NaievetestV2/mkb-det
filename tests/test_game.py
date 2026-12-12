@@ -1134,6 +1134,36 @@ def test_bluetooth_hid_report_encoding():
     assert REPORT_DESCRIPTOR[-1] == 0xC0
 
 
+def test_bluetooth_backend_drops_players_without_an_adapter(monkeypatch, capsys):
+    """One BT adapter per pad (a phone pairs by BD_ADDR): player 1 on hci1
+    with no such adapter is dropped with one warning, not a crash."""
+    from gesturectl import btpad as bt
+
+    made = []
+
+    class FakePad:
+        def __init__(self, name, adapter="hci0"):
+            if adapter != "hci0":
+                raise bt.GamepadUnavailable(f"adapter {adapter} not found")
+            self.name, self.adapter, self.states = name, adapter, []
+            made.append(self)
+
+        def update(self, s):
+            self.states.append(s)
+
+        def reset(self):
+            pass
+
+    monkeypatch.setattr(bt, "BtHidPad", FakePad)
+    be = bt.BtHidBackend()
+    be.update(PadState(lx=0.5), player=0)
+    be.update(PadState(lx=0.5), player=1)      # no hci1: dropped
+    be.update(PadState(lx=0.5), player=1)      # still dropped, warned only once
+    assert [p.adapter for p in made] == ["hci0"]
+    assert made[0].states[-1].lx == 0.5
+    assert capsys.readouterr().out.count("updates dropped") == 1
+
+
 def test_recording_gamepad_echoes_button_changes_only():
     lines = []
     g = RecordingGamepad(echo=lines.append)

@@ -476,6 +476,25 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   removes it on exit; `--bluetooth` smoke also clean (adapter alias
   `mkb-det Pad 1`, discoverable). Watch out: evdev 2.0 `AbsInfo` fields are
   `min`/`max`, not `minimum`/`maximum`.
+- **Multiple Bluetooth pads = one adapter per player:** a phone pairs by adapter
+  BD_ADDR, so one dongle can only ever be one discoverable pad regardless of how
+  many profiles it hosts. `BtHidBackend` therefore assigns player *i* to adapter
+  `hci{i}` (`BtHidPad(name, adapter=...)` binds that adapter's address on the HID
+  PSMs); a player whose adapter is missing is dropped with one warning instead of
+  crashing the app. Extra pads = extra USB BT dongles.
+- **Remote detection (weak laptop + strong home PC, user-requested):** the
+  detector seam (`detect(frame, t) -> AirObservation`) is the split point —
+  `gesturectl/remote_detect.py` (TCP, token handshake, JPEG frames out /
+  landmarks JSON back, recording schema + faces/hands_all/world_all) +
+  `tools/remote_detect_server.py` on the AVX machine (reuses
+  `detector.make_detector`) + `--remote-detect HOST:PORT` /
+  `--remote-token` (or `MKB_DETECT_TOKEN`) in main.py. Camera and ALL output
+  (mouse/keyboard/local pad/Bluetooth) stay on the laptop; only landmarks
+  cross the network, so output latency is local. Two-hand modes only
+  (air/game/gamepad). Blocking client: fps ≈ 1/(RTT + inference); loopback
+  E2E measured 70–184 ms/frame with real MediaPipe. Run it over Tailscale/
+  WireGuard, never raw internet; shrink with `--width 848 --height 480`.
+  Tests: `tests/test_remote_detect.py` (loopback with a fake detector).
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

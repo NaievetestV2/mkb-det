@@ -155,10 +155,12 @@ _EXPORTED_LOCK = threading.Lock()
 class BtHidPad:
     """One Bluetooth HID gamepad device (per player). Linux/BlueZ only."""
 
-    def __init__(self, name: str = "mkb-det Pad") -> None:
+    def __init__(self, name: str = "mkb-det Pad", adapter: str = "hci0") -> None:
         if not hasattr(socket, "AF_BLUETOOTH"):
             raise GamepadUnavailable("Bluetooth HID needs Linux with BlueZ (AF_BLUETOOTH missing)")
         self.name = name
+        self._adapter = adapter      # one adapter per pad: a phone pairs by BD_ADDR,
+        self._addr: str | None = None  # so one dongle can only ever be one pad
         self._lock = threading.Lock()
         self._ctrl: socket.socket | None = None
         self._intr: socket.socket | None = None
@@ -215,8 +217,14 @@ class BtHidPad:
                 f"could not export the Bluetooth profile object: {holder.get('error', 'timeout')}")
         self._profile_obj = holder["profile"]
         try:
-            adapter = bus.get_object("org.bluez", "/org/bluez/hci0")
+            adapter = bus.get_object("org.bluez", "/org/bluez/" + self._adapter)
             props = dbus.Interface(adapter, "org.freedesktop.DBus.Properties")
+            try:
+                self._addr = str(props.Get("org.bluez.Adapter1", "Address", signature="ss"))
+            except Exception as exc:
+                raise GamepadUnavailable(
+                    f"Bluetooth adapter {self._adapter} not found (each BT pad needs its "
+                    f"own adapter: hci0, hci1, ... - plug a USB BT dongle per extra pad): {exc}") from exc
             for prop in ("Powered", "Pairable", "Discoverable"):
                 try:
                     # explicit signature: without introspection dbus-python GUESSES
@@ -264,7 +272,7 @@ class BtHidPad:
         for psm, is_ctrl in ((_PSM_CONTROL, True), (_PSM_INTERRUPT, False)):
             sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
             try:
-                sock.bind(("00:00:00:00:00:00", psm))
+                sock.bind((self._addr or "00:00:00:00:00:00", psm))
                 sock.listen(1)
             except OSError as exc:
                 sock.close()
@@ -337,20 +345,38 @@ class BtHidPad:
 
 
 class BtHidBackend:
-    """Gamepad backend speaking Bluetooth HID; one device per player."""
+    """Gamepad backend speaking Bluetooth HID; one device per player.
+
+    Each player needs a separate Bluetooth adapter (hci0, hci1, ...): a
+    phone pairs by adapter BD_ADDR, so one adapter can only ever be ONE
+    discoverable pad no matter how many profiles it hosts. Players without
+    an adapter are dropped with a single warning (plug a USB BT dongle per
+    extra pad) instead of killing the app.
+    """
 
     def __init__(self) -> None:
         self._pads: dict[int, BtHidPad] = {}
+        self._dead: set[int] = set()
 
-    def _pad(self, player: int) -> BtHidPad:
+    def _pad(self, player: int) -> BtHidPad | None:
         pad = self._pads.get(player)
         if pad is None:
-            pad = BtHidPad(f"mkb-det Pad {player + 1}")
+            if player in self._dead:
+                return None
+            try:
+                pad = BtHidPad(f"mkb-det Pad {player + 1}", adapter=f"hci{player}")
+            except GamepadUnavailable as exc:
+                self._dead.add(player)
+                print(f"warning: Bluetooth pad {player + 1} unavailable ({exc}); "
+                      f"player {player + 1} updates dropped until adapter hci{player} exists")
+                return None
             self._pads[player] = pad
         return pad
 
     def update(self, s: PadState, player: int = 0) -> None:
-        self._pad(player).update(s)
+        pad = self._pad(player)
+        if pad is not None:
+            pad.update(s)
 
     def reset(self) -> None:
         for pad in self._pads.values():
