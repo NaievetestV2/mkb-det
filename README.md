@@ -176,7 +176,7 @@ python main.py air --dry-run       # ลองดูว่าโปรแกร�
 ```bash
 python main.py game              # คีย์บอร์ด + เมาส์ (แนะนำ)
 python main.py game --dry-run    # ดูว่าจะกดปุ่มอะไร โดยไม่กดจริง
-python main.py gamepad           # สำรอง: จอย Xbox 360 เสมือน (ต้อง pip install vgamepad)
+python main.py gamepad           # สำรอง: จอย Xbox 360 เสมือน (Windows: vgamepad/ViGEm, Linux: evdev/uinput ในตัว)
 ```
 
 **วิธีเริ่ม**: เปิดเกมในเบราว์เซอร์ → เปิดโปรแกรม **มองตรงกลางจอนิ่ง ๆ 1 วินาที** (ตั้งหน้าตรง) และ
@@ -252,8 +252,8 @@ python main.py gamepad           # สำรอง: จอย Xbox 360 เสม
 ความไว: `stick_deadzone` (0.05), `stick_range` (0.22) หน่วยเป็นขนาดมือ, `trigger_range` (70 องศา)
 — ช่วงสติ๊กแคบลงหลังใช้จริง (นิ้วโป้งขยับจริงแค่ ~1 ซม. เดิมตกใน deadzone ทำให้สติ๊กขวาไม่ทำงาน) ·
 แถบสถานะ gamepad แสดงตำแหน่งนิ้วโป้งดิบ (`thumb x,y`) ของทั้งสองมือ ใช้ดูว่าโปรแกรมเห็นนิ้วขยับไหม
-- ติดตั้ง: `pip install vgamepad` — Windows ติดตั้งไดรเวอร์ ViGEmBus ให้เอง; Linux ต้องเขียน `/dev/uinput` ได้ (ยังเป็นรุ่นทดลองของ vgamepad);
-  **macOS ไม่รองรับ**
+- ติดตั้ง: ใช้ `requirements.txt` ตามปกติ — Windows ใช้ `vgamepad` (ติดตั้งไดรเวอร์ ViGEmBus ให้เอง);
+  Linux ใช้ evdev/uinput ในตัวโปรแกรม (ไม่ต้องใช้ vgamepad); **macOS ไม่รองรับ**
 - เกมต้องรองรับจอยเอง — EaglercraftX ไม่พบว่ารองรับจอยในตัว (มีสคริปต์ชุมชน เช่น EaglerMobile) จึงแนะนำโหมด `game` เป็นหลัก
 
 **หลายคน (สูงสุด 4 คน)**: เปิดโปรแกรมด้วย `--players 2` (ค่าเริ่มต้น 1) — โปรแกรมจะหาใบหน้าและมือของทุกคนในภาพ

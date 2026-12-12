@@ -471,6 +471,24 @@ def test_ring_and_pinky_count_extended_at_relaxed_curls():
     assert "ring" in pose2.split("+")
 
 
+def test_evdev_pad_writes_map_state_to_axes_buttons_hat():
+    """Linux virtual pad (gamepad._Evdev360Pad): PadState -> evdev writes.
+    vgamepad 0.2.0's Linux backend creates no kernel device (measured), so
+    Linux ships this native mapping instead; Windows keeps vgamepad."""
+    pytest.importorskip("evdev")
+    from evdev import ecodes
+    from gesturectl.gamepad import PadState, _pad_writes
+
+    w = {(t, c): v for t, c, v in _pad_writes(PadState(
+        lx=1.0, ly=-1.0, lt=0.5, buttons=frozenset({"a", "up", "right"})))}
+    assert w[(ecodes.EV_ABS, ecodes.ABS_X)] == 32767
+    assert w[(ecodes.EV_ABS, ecodes.ABS_Y)] == -32767       # ly down-positive: stick up = -max
+    assert w[(ecodes.EV_ABS, ecodes.ABS_Z)] == 128          # round(0.5 * 255)
+    assert w[(ecodes.EV_ABS, ecodes.ABS_HAT0X)] == 1
+    assert w[(ecodes.EV_ABS, ecodes.ABS_HAT0Y)] == -1
+    assert w[(ecodes.EV_KEY, ecodes.BTN_A)] == 1 and w[(ecodes.EV_KEY, ecodes.BTN_B)] == 0
+
+
 def test_a_turn_held_far_keeps_turning_at_near_full_rate():
     """Holding the head far turned (inside the valid range) is how a long turn is asked
     for on the wide grid: the deflection stays near the top of the range and the view
@@ -978,6 +996,8 @@ def fake_vgamepad(monkeypatch):
 
 
 def test_vgamepad_backend_maps_state(fake_vgamepad):
+    if sys.platform.startswith("linux"):
+        pytest.skip("Linux uses the native evdev pad (see _pad_writes test)")
     from gesturectl.gamepad import VGamepadBackend
     be = VGamepadBackend()
     be.update(PadState(lx=0.5, ly=-1.0, rx=0.2, ry=0.4, buttons=frozenset({"a", "rt"})))
@@ -998,9 +1018,14 @@ def test_vgamepad_backend_maps_state(fake_vgamepad):
 
 def test_vgamepad_missing_gives_clear_error(monkeypatch):
     from gesturectl.gamepad import GamepadUnavailable, VGamepadBackend
-    monkeypatch.setitem(sys.modules, "vgamepad", None)          # import fails
-    with pytest.raises(GamepadUnavailable, match="pip install vgamepad"):
-        VGamepadBackend()
+    if sys.platform.startswith("linux"):
+        monkeypatch.setitem(sys.modules, "evdev", None)         # import fails
+        with pytest.raises(GamepadUnavailable, match="pip install evdev"):
+            VGamepadBackend()
+    else:
+        monkeypatch.setitem(sys.modules, "vgamepad", None)      # import fails
+        with pytest.raises(GamepadUnavailable, match="pip install vgamepad"):
+            VGamepadBackend()
 
 
 def test_multiplayer_assignment_groups_hands_by_face_and_side():
@@ -1060,6 +1085,24 @@ def test_recording_gamepad_keeps_players_separate():
 
 def test_vgamepad_backend_one_device_per_player(monkeypatch):
     made = []
+    from gesturectl import gamepad as gpmod
+    from gesturectl.gamepad import VGamepadBackend
+    if sys.platform.startswith("linux"):
+        class FakeEvdev:
+            def __init__(self):
+                self.states = []
+                made.append(self)
+            def set_state(self, s):
+                self.states.append(s)
+            def reset(self):
+                self.states.append(PadState())
+        monkeypatch.setattr(gpmod, "_Evdev360Pad", FakeEvdev)
+        be = VGamepadBackend()
+        be.update(PadState(lx=0.5), player=1)
+        assert len(made) == 2 and made[1] is be._pads[1]
+        assert made[1].states[-1].lx == 0.5
+        assert made[0].states == []                   # player 1 did not touch player 0's pad
+        return
     class Fake:
         def __init__(self):
             self.calls = []
@@ -1074,7 +1117,6 @@ def test_vgamepad_backend_one_device_per_player(monkeypatch):
         "XUSB_GAMEPAD_DPAD_LEFT", "XUSB_GAMEPAD_DPAD_RIGHT")})
     monkeypatch.setitem(sys.modules, "vgamepad",
                         types.SimpleNamespace(XUSB_BUTTON=buttons, VX360Gamepad=Fake))
-    from gesturectl.gamepad import VGamepadBackend
     be = VGamepadBackend()
     be.update(PadState(lx=0.5), player=1)
     assert len(made) == 2 and made[1] is be._pads[1]

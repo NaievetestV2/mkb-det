@@ -466,6 +466,16 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   snapping. Replay of the same play18 recording: down travel +131 → +422 px on
   brief glances (a held hard nod reaches the cap, per
   `test_hard_nod_past_the_comfort_range_keeps_gaining_pitch_travel`).
+- **Linux virtual pad is native evdev now, not vgamepad:** vgamepad 0.2.0's Linux
+  backend builds its uinput objects but no kernel device ever appears (verified by
+  evdev enumeration before/after; 0.0.8 won't build on py3.12).
+  `VGamepadBackend` on Linux uses `_Evdev360Pad` (evdev UInput, Xbox VID/PID
+  045e:028e, `_pad_writes` mapping); Windows keeps vgamepad/ViGEm
+  (requirements.txt: vgamepad win32-only, evdev linux). Smoke-verified live:
+  `main.py gamepad` registers `mkb-det Gamepad` in /dev/input while running and
+  removes it on exit; `--bluetooth` smoke also clean (adapter alias
+  `mkb-det Pad 1`, discoverable). Watch out: evdev 2.0 `AbsInfo` fields are
+  `min`/`max`, not `minimum`/`maximum`.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
