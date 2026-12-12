@@ -249,7 +249,7 @@ python main.py gamepad           # สำรอง: จอย Xbox 360 เสม
 
 ใบหน้าไม่ได้ใช้ในโหมดนี้ · เปลี่ยนปุ่มได้ที่ `pad_left_fingers` / `pad_right_fingers`
 (นิ้ว: `index` `middle` `ring` `pinky` `open`; ปุ่ม: a b x y lb rb lt rt ls rs back start guide up down left right) ·
-ความไว: `stick_deadzone` (0.05), `stick_range` (0.22) หน่วยเป็นขนาดมือ, `trigger_range` (70 องศา)
+ความไว: `stick_deadzone` (0.05), `stick_range` (0.22) หน่วยเป็นขนาดมือ, `trigger_range` (20 องศา — กดทริกเกอร์แล้วไม่ติด ให้ลดค่านี้)
 — ช่วงสติ๊กแคบลงหลังใช้จริง (นิ้วโป้งขยับจริงแค่ ~1 ซม. เดิมตกใน deadzone ทำให้สติ๊กขวาไม่ทำงาน) ·
 แถบสถานะ gamepad แสดงตำแหน่งนิ้วโป้งดิบ (`thumb x,y`) ของทั้งสองมือ ใช้ดูว่าโปรแกรมเห็นนิ้วขยับไหม
 - ติดตั้ง: ใช้ `requirements.txt` ตามปกติ — Windows ใช้ `vgamepad` (ติดตั้งไดรเวอร์ ViGEmBus ให้เอง);

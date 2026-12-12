@@ -108,7 +108,11 @@ class Config:
     walk_range: float = 1.0      # (game mode) hand offset that counts as a full push
     stick_deadzone: float = 0.05 # gamepad: thumb offset (palm widths) that does nothing
     stick_range: float = 0.22    # gamepad: thumb offset that gives a full stick
-    trigger_range: float = 70.0  # gamepad: extra index bend (degrees) beyond rest for a full trigger
+    trigger_range: float = 20.0  # gamepad: extra MIDDLE bend (degrees) beyond grip rest for a
+                                 # full trigger (plus PAD_TRIGGER_DEAD). Was 70: a gripped
+                                 # middle finger is already near its curl limit and squeezing
+                                 # adds only ~15-35 deg, so triggers stuck at ~0.1-0.3 and
+                                 # games' trigger deadzones ate them (play18 user report)
     walk_keys: str = "wasd"      # forward, left, back, right (AZERTY: "zqsd")
     sprint_key: str = "ctrl"
     sneak_key: str = "shift"

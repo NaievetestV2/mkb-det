@@ -495,6 +495,12 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   E2E measured 70–184 ms/frame with real MediaPipe. Run it over Tailscale/
   WireGuard, never raw internet; shrink with `--width 848 --height 480`.
   Tests: `tests/test_remote_detect.py` (loopback with a fake detector).
+- **Triggers felt dead (play18 user report):** full LT/RT needed 80° of extra
+  middle-finger bend past grip rest (`(bend-10)/70`), but a gripped middle finger
+  is already near its curl limit — squeezing adds only ~15–35°, pinning triggers
+  at ~0.1–0.3, under most games' trigger deadzones. `trigger_range` 70→20 (full
+  trigger at ~30° extra bend); the synth trigger test (straight→fully curled)
+  still saturates. If a user's squeeze is weaker still, this knob is the fix.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
