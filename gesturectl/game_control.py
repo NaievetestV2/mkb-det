@@ -640,13 +640,12 @@ PAD_BUMPER_BEND = 12.0    # degrees of extra index bend (pressing the index into
                           # past its rest curl that counts as LB/RB, like a DualSense bumper
                           # (was 25: a gripped index is already curled - play18 "RB not pressing")
 PAD_TRIGGER_DEAD = 10.0   # degrees of extra middle bend before LT/RT starts to rise
-PAD_PRESS_ENTER = 0.16    # hand sizes from stick centre: thumb arriving in a quadrant at
-PAD_PRESS_EXIT = 0.12     # this offset IS pressing that button (held while there, exit
-                          # hysteresis here) - like moving a real thumb from the stick cap
-                          # onto a nearby button (play18: "everything feels so apart, my
-                          # thumbs are not that long" killed the old reach-0.34-then-retract
-                          # excursion). Just past full stick travel (0.10) so hard stick
-                          # pushes stay stick pushes, buttons are a short move away.
+PAD_PRESS_REACH = 0.20    # hand sizes the thumb must reach (2x full stick travel) before a
+PAD_PRESS_RETRACT = 0.07  # retract of that much counts as pressing a face/D-pad button.
+PAD_BUTTON_OFFSET = 0.10  # hand sizes from stick centre before a quadrant counts as a button.
+                          # (Positional zones were tried play18 and failed live: natural grip
+                          # drift puts the thumb past a 0.16 zone ~99% of frames, freezing
+                          # the stick - reach+retract only fires on the deliberate gesture.)
 
 
 class PadHand:
@@ -655,10 +654,10 @@ class PadHand:
     * thumb on the stick cap -> that stick (deflection from rest);
     * middle finger pressing into the grip (extra bend past rest) -> LT/RT, analogue;
     * index finger pressing harder (extra bend past PAD_BUMPER_BEND) -> LB/RB;
-    * thumb leaves the stick into a button zone (past full stick travel, in a
-      quadrant - PAD_PRESS_ENTER) -> face buttons on the right hand (up=Y, right=B,
-      down=A, left=X) or D-pad directions on the left, held while the thumb stays
-      there; while pressing, that thumb's stick reads 0;
+    * thumb leaves the stick, reaches toward a button cluster and presses down
+      (reaches out past full stick travel, then retracts - PAD_PRESS_REACH/RETRACT)
+      -> face buttons on the right hand (up=Y, right=B, down=A, left=X) or D-pad
+      directions on the left; while pressing, that thumb's stick reads 0;
     * open hand -> Start (right) / Back (left) via the fingers config's "open" entry.
     Ring and pinky do nothing (pinky-lift actions were hard to use - user verdict).
     Rest positions/curls are learnt from the first still frames."""
@@ -673,12 +672,12 @@ class PadHand:
         self.trigger = 0.0
         self.buttons: set[str] = set()
         self.thumb_raw: tuple[float, float] | None = None     # thumb vs index knuckle, no rest yet
-        self._pressing = False                  # thumb currently inside a button zone
+        self._reach = 0.0                       # furthest thumb offset this excursion
 
     def recalibrate(self) -> None:
         self.samples, self.seen, self.rest = [], 0, None
         self.thumb_raw = None
-        self._pressing = False
+        self._reach = 0.0
 
     @staticmethod
     def thumb(p: Sequence[Point]) -> Point:
@@ -691,7 +690,7 @@ class PadHand:
         self.pose.update(p, w)
         if not p:
             self.thumb_raw = None
-            self._pressing = False
+            self._reach = 0.0
             return
         tx, ty = self.thumb(p)
         curl_i = self.pose.curls.get("index", 0.0)
@@ -714,11 +713,24 @@ class PadHand:
         # off: x+ = user's right, y+ = down (image), in hand sizes from the stick centre.
         off = (-(tx - rx), ty - ry)
         mag = math.hypot(*off)
-        if self._pressing:
-            self._pressing = mag > PAD_PRESS_EXIT
-        elif mag >= PAD_PRESS_ENTER:
-            self._pressing = True
-        if self._pressing:
+        if mag < c.stick_range:
+            # Thumb is in the stick neighbourhood: let the centre creep toward
+            # where the grip keeps returning to. A startup rest caught with a
+            # relaxed/biased thumb otherwise parks the stick off-centre and
+            # eats travel in one direction (measured play18: median offset
+            # ~0.9 hand sizes from the learnt rest). Deliberate pushes beyond
+            # the range never adapt, so held deflections keep their meaning.
+            rx += (tx - rx) * 0.01
+            ry += (ty - ry) * 0.01
+            self.rest = (rx, ry, ri, rm)
+            off = (-(tx - rx), ty - ry)
+            mag = math.hypot(*off)
+        self._reach = max(self._reach, mag) if mag >= self._reach else self._reach
+        if mag < 0.08:
+            self._reach = 0.0                   # thumb back on the stick: reach resets
+        pressing = (mag > PAD_BUTTON_OFFSET and self._reach >= PAD_PRESS_REACH
+                    and self._reach - mag > PAD_PRESS_RETRACT)
+        if pressing:
             self._press_button(off)
         else:
             self.stick = stick_vector(off, c.stick_deadzone, c.stick_range)

@@ -31,6 +31,10 @@ class Recorder:
                "face": _r(obs.face, 1) if obs.face else None,
                "hands": {k: _r(v, 1) for k, v in obs.hands.items()},
                "world": {k: _r(v, 4) for k, v in obs.world.items()}}
+        if obs.faces or obs.hands_all:     # multi-person fields (gamepad --players > 1)
+            rec["faces"] = [_r(f, 1) if f else None for f in obs.faces]
+            rec["hands_all"] = [_r(h, 1) if h else None for h in obs.hands_all]
+            rec["world_all"] = [_r(w, 4) if w else None for w in obs.world_all]
         self.f.write(json.dumps(rec, separators=(",", ":")) + "\n")
 
     def close(self) -> None:
@@ -44,8 +48,12 @@ def read(path: str | Path) -> Iterator[tuple[float, tuple[int, int], AirObservat
             if not line.strip():
                 continue
             d = json.loads(line)
-            to_pts = lambda pts: [tuple(p) for p in pts]                       # noqa: E731
-            yield d["t"], tuple(d["size"]), AirObservation(
-                face=to_pts(d["face"]) if d["face"] else None,
-                hands={k: to_pts(v) for k, v in d["hands"].items()},
+            to_pts = lambda pts: [tuple(p) for p in pts] if pts else None     # noqa: E731
+            obs = AirObservation(
+                face=to_pts(d["face"]),
+                hands={k: to_pts(v) for k, v in d.get("hands", {}).items()},
                 world={k: to_pts(v) for k, v in d.get("world", {}).items()})
+            obs.faces = [to_pts(f) for f in d.get("faces", [])]
+            obs.hands_all = [to_pts(h) for h in d.get("hands_all", [])]
+            obs.world_all = [to_pts(w) for w in d.get("world_all", [])]
+            yield d["t"], tuple(d["size"]), obs

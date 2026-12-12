@@ -532,6 +532,17 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   past `PAD_PRESS_ENTER` 0.16 (just beyond full stick travel 0.10) in a quadrant
   IS that button, held while there, exit hysteresis at `PAD_PRESS_EXIT` 0.12;
   stick reads 0 while pressing. Stick travel unchanged this round.
+- **Buttons back to reach-retract, shorter (zone model failed live):** replaying
+  the user's two-player recording showed the thumb sat past the 0.16 zone in
+  ~99% of frames (median offset ~0.95 hand sizes from the learnt rest — natural
+  grip drift/rotation swamps any positional zone), freezing the stick ("joycons
+  stop moving after 2 secs", wrong-direction feel from rest bias). Presses are
+  reach-then-retract again but at `PAD_PRESS_REACH` 0.20 / retract 0.07 (half the
+  old excursion), and the thumb rest now auto-centres slowly while the thumb is
+  inside the stick neighbourhood (deliberate pushes never adapt). Same recording
+  also exposed the 2-player bug: `AirDetector` ROI zoom cropped detection to the
+  primary face, so player 2 was never detected — multi-person now searches the
+  full frame, and recordings store faces/hands_all/world_all.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

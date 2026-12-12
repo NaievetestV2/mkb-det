@@ -331,8 +331,12 @@ class AirDetector:
         self.swap_hands = swap_hands
         self.num_people = max(1, num_people)
         self.sides = HandSides(swap_hands)
-        self.region = SearchRegion() if zoom else None
-        self.face_region = FaceRegion() if zoom else None
+        # ROI zoom tracks the primary face only - with several people it would
+        # crop everyone else out (play18 live: player 2 never detected), so
+        # multi-person searches the full frame for faces and hands alike.
+        multi = self.num_people > 1
+        self.region = SearchRegion() if (zoom and not multi) else None
+        self.face_region = FaceRegion() if (zoom and not multi) else None
         self._hands = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(model_path("hand", models_dir))),
             running_mode=vision.RunningMode.VIDEO, num_hands=2 * self.num_people))

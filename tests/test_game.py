@@ -874,13 +874,35 @@ def grip(thumb=(0.0, 0.0), index="bent", middle=False, ring=False, pinky=False):
     return pts
 
 
+def test_multi_person_detector_searches_full_frame():
+    """ROI zoom tracks the primary face only - with num_people > 1 it cropped
+    player 2 out entirely (play18 live: "only detects 1 hands"). Multi-person
+    detection must run full-frame; single-player keeps the zoom."""
+    pytest.importorskip("mediapipe")
+    if not (ROOT / "models" / "face_landmarker.task").exists():
+        pytest.skip("no models")
+    from gesturectl.detector import AirDetector
+
+    one = AirDetector("models", num_people=1)
+    try:
+        assert one.region is not None and one.face_region is not None
+    finally:
+        one.close()
+    two = AirDetector("models", num_people=2)
+    try:
+        assert two.region is None and two.face_region is None
+    finally:
+        two.close()
+
+
 def test_gamepad_thumbs_are_the_sticks():
     d = pad().frame(left=grip(), right=grip(), n=10)            # rest learnt
     assert last_state(d) == NEUTRAL
     d.frame(left=grip(thumb=(0, -0.10)), right=grip(thumb=(0.10, 0)), n=1)   # at full stick travel
     s = last_state(d)
-    assert (s.lx, s.ly) == (pytest.approx(0, abs=1e-6), pytest.approx(-1))
-    assert (s.rx, s.ry) == (pytest.approx(1), pytest.approx(0, abs=1e-6))
+    # abs=0.02: rest auto-centring creeps the centre 1% on the first in-neighbourhood frame
+    assert (s.lx, s.ly) == (pytest.approx(0, abs=1e-6), pytest.approx(-1, abs=0.02))
+    assert (s.rx, s.ry) == (pytest.approx(1, abs=0.02), pytest.approx(0, abs=1e-6))
 
 
 def test_gamepad_small_thumb_wobble_is_ignored():
@@ -901,17 +923,21 @@ def test_middle_press_is_trigger_and_index_press_is_bumper():
 
 
 def test_thumb_lift_and_press_is_face_and_dpad_buttons():
-    """Thumb zone = button (physical-pad model, play18 follow-up): moving the thumb
-    off the stick into a quadrant past full stick travel presses that button and
-    holds it while there (stick reads 0); returning releases it. Right -> B,
-    left -> D-pad. Open hand still gives Start."""
+    """Reach-then-retract = button press (positional zones failed live play18:
+    natural grip drift sat in the zone ~99% of frames and froze the stick).
+    Right thumb reaches right past full stick travel then retracts -> B (stick
+    reads 0 while pressing); thumb back at centre releases it. Left same ->
+    D-pad. Open hand still gives Start."""
     d = pad().frame(left=grip(), right=grip(), n=10)
-    d.frame(right=grip(thumb=(0.25, 0)), n=2)                       # into the B zone
+    d.frame(right=grip(thumb=(0.25, 0)), n=2)                       # reach out: stick saturated, no press yet
+    assert "b" not in last_state(d).buttons
+    d.frame(right=grip(thumb=(0.15, 0)), n=2)                       # retract = press down: B
     s = last_state(d)
     assert "b" in s.buttons and s.rx == 0.0
     d.frame(right=grip(thumb=(0.05, 0)), n=2)                       # back on the stick: released
     assert "b" not in last_state(d).buttons
-    d.frame(left=grip(thumb=(-0.20, -0.30)), right=grip(), n=2)     # left thumb up-left: D-pad up
+    d.frame(left=grip(thumb=(-0.20, -0.30)), right=grip(), n=2)     # left thumb reaches up-left...
+    d.frame(left=grip(thumb=(-0.10, -0.16)), n=2)                   # ...retracts: D-pad up
     s = last_state(d)
     assert "up" in s.buttons and "b" not in s.buttons
     d.frame(left=grip(), right=grip(middle=True, ring=True, pinky=True, index="straight"), n=5)
@@ -1239,10 +1265,10 @@ def test_pipeline_gamepad_pause_centres_pad():
     frame = np.zeros((480, 640, 3), np.uint8)
     for i in range(15):
         pipe.process(frame, i * DT)
-    obs.hands["right"] = grip(thumb=(0, 0.45))          # thumb into the A zone (below the stick)...
+    obs.hands["right"] = grip(thumb=(0, 0.45))          # thumb reaches down past the stick...
     for i in range(15, 18):
         pipe.process(frame, i * DT)
-    obs.hands["right"] = grip(thumb=(0, 0.30))          # ...still in the zone: A held
+    obs.hands["right"] = grip(thumb=(0, 0.30))          # ...retracts: face button A
     for i in range(18, 21):
         pipe.process(frame, i * DT)
     assert g.states[-1].buttons == {"a"}
