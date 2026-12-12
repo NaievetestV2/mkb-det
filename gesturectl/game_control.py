@@ -183,14 +183,17 @@ LOOK_SLEW_RATE = 1.5   # face widths per second the (slew-limited) yaw deflectio
 LOOK_PITCH_SLEW_RATE = 0.8   # pitch deflection slew (fw/s): slower than yaw because the
                        # pitch measure whips at extreme poses (play9: raw pitch swung
                        # 0.25->0.53 fw in 0.6 s at yaw ~-1.1) and a nod never needs faster.
-LOOK_PITCH_EDGE_BOOST = 0.5  # extra pitch-travel fraction per unit of nod past
+LOOK_PITCH_EDGE_BOOST = 2.0  # extra pitch-travel fraction per unit of nod past
                        # look_range_y (see _pitch_target): a hard nod toward the
                        # detection limit should keep gaining view pitch, not
-                       # saturate at the comfort range (play15 live request).
-LOOK_PITCH_EDGE_MAX = 1.5    # cap on the pitch target as a share of
-                       # look_pitch_follow: 1.5 x 200 px = 300 px = ~45 deg at
-                       # 0.15 deg/px, still clear of Minecraft's +-89 deg clamp.
-                       # Ordinary nods (inside the range) are unchanged.
+                       # saturate at the comfort range (play15 live request);
+                       # strengthened after the follow-up verdict "can't look
+                       # all the way up or down" at the first boost setting.
+LOOK_PITCH_EDGE_MAX = 2.9    # cap on the pitch target as a share of
+                       # look_pitch_follow: 2.9 x 200 px = 580 px = ~87 deg at
+                       # 0.15 deg/px - a full nod to the detection limit looks
+                       # (nearly) straight up/down, still inside Minecraft's
+                       # +-89 deg clamp. Ordinary nods are unchanged.
 LOOK_RATE_RAMP_TAU = 0.45   # seconds for the yaw RATE to ramp up toward its target while a
                        # lean is held (release is instant). Tracky Mouse's joystick mode
                        # ramps speed over 2.5 s of held deflection; eViacam low-passes velocity
@@ -368,7 +371,9 @@ class HeadLook:
         if mag <= dead:
             return 0.0
         frac = min(1.0, (mag - dead) / (c.look_range - dead)) ** c.look_curve
-        frac *= 1.0 - LOOK_YAW_PITCH_DAMP * abs(self.pitch_pos) / c.look_pitch_follow
+        # clamped at 0: with the edge-boost cap at 2.9x follow, the unclamped
+        # factor would go negative at extreme pitch and REVERSE the yaw
+        frac *= max(0.0, 1.0 - LOOK_YAW_PITCH_DAMP * abs(self.pitch_pos) / c.look_pitch_follow)
         return math.copysign(frac * c.look_speed, self.defl[i])
 
     def _pitch_target(self) -> float:

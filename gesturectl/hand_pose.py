@@ -16,6 +16,11 @@ from .hand_control import fingers_up
 
 MIDDLE_MCP = 9
 
+_RELAXED_REACH = 0.88        # ring/pinky in 2D count as extended at 88% of their PIP
+                             # reach (vs 100% for index/middle): isolated ring/pinky
+                             # extension rarely reaches full straightness (shared
+                             # extensors - play15 live request to detect them easier)
+
 
 def thumb_ratio(p: Sequence[Point]) -> float:
     return ratio(dist(p[THUMB_TIP], p[MIDDLE_MCP]), dist(p[INDEX_MCP], p[PINKY_MCP]))
@@ -24,7 +29,11 @@ def thumb_ratio(p: Sequence[Point]) -> float:
 def extended(p: Sequence[Point], thumb_out: float) -> tuple[bool, bool, bool, bool, bool]:
     if len(p) < HAND_POINTS:
         raise ValueError(f"expected {HAND_POINTS} hand landmarks, got {len(p)}")
-    return (thumb_ratio(p) > thumb_out, *fingers_up(p))  # type: ignore[return-value]
+    up = list(fingers_up(p))
+    for i, (tip, pip) in enumerate(((8, 6), (12, 10), (16, 14), (20, 18))):
+        if i >= 2 and not up[i]:      # ring/pinky: relaxed reach (see _RELAXED_REACH)
+            up[i] = dist(p[tip], p[0]) > _RELAXED_REACH * dist(p[pip], p[0])
+    return (thumb_ratio(p) > thumb_out, *up)  # type: ignore[return-value]
 
 
 def classify_pose(p: Sequence[Point], thumb_out: float) -> str:
@@ -44,6 +53,10 @@ from collections import Counter as _Counter, deque as _deque
 FINGER_CHAINS = {"index": (0, 5, 6, 7, 8), "middle": (0, 9, 10, 11, 12),
                  "ring": (0, 13, 14, 15, 16), "pinky": (0, 17, 18, 19, 20)}
 CURL_STRAIGHT, CURL_BENT = 95.0, 130.0      # hysteresis: extended below 95, curled above 130
+CURL_RELAXED = {"ring": (120.0, 145.0), "pinky": (120.0, 145.0)}
+# Ring/pinky often cannot straighten further in isolation (shared extensors):
+# their enter/exit bands are relaxed so "pull the ring out alone" registers
+# (play15 live). A real fist curls them 180+ degrees - still folded here.
 THUMB_IN, THUMB_OUT = 0.85, 1.0             # hysteresis on the 3D thumb ratio
 PINCH_ON, PINCH_OFF = 0.35, 0.5             # thumb tip - index tip / palm width: "pinch" pose
 PINCH_MAX_INDEX_CURL = 175.0
@@ -102,7 +115,8 @@ class PoseTracker:
             self.curls = {f: finger_curl(w, c) for f, c in FINGER_CHAINS.items()}
             for i, f in enumerate(("index", "middle", "ring", "pinky"), start=1):
                 c = self.curls[f]
-                self.state[i] = c < CURL_STRAIGHT if not self.state[i] else c < CURL_BENT
+                straight, bent = CURL_RELAXED.get(f, (CURL_STRAIGHT, CURL_BENT))
+                self.state[i] = c < straight if not self.state[i] else c < bent
             t = thumb_ratio_3d(w)
             self.curls["thumb_ratio"] = t
             self.state[0] = t > THUMB_OUT if not self.state[0] else t > THUMB_IN

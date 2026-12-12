@@ -444,6 +444,16 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   pointer-lock exit. Tests: `test_hard_nod_past_the_comfort_range_keeps_gaining_pitch_travel`,
   `test_gui_cursor_mode_steers_the_pointer_and_suppresses_walking`,
   `test_gui_keyboard_pose_and_easy_esc_pose`.
+- **play15 follow-ups (user live verdicts):** yaw +1% more (→279); pitch still could
+  not reach full up/down — edge boost strengthened 0.5→2.0 and cap 1.5→2.9x follow
+  (~87° at a nod to the detection limit; ordinary nods unchanged, the
+  `LOOK_YAW_VALID` freeze still guards breakage), with the yaw-damp factor clamped
+  ≥0 (at 2.9x the unclamped factor would reverse yaw sign); ring/pinky extension
+  relaxed in `PoseTracker` (3D enter 120°/exit 145° vs 95°/130° for index/middle;
+  2D reach counts at 88% of PIP) — isolated ring/pinky cannot reach the straight
+  band; inventory moved off bare-thumb to `thumb+middle` (bare thumb fired whenever
+  a fist formed/opened, opening inventory constantly). Test:
+  `test_ring_and_pinky_count_extended_at_relaxed_curls`.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

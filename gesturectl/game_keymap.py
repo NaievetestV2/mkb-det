@@ -38,7 +38,8 @@ PAD_BUTTONS = ("a", "b", "x", "y", "lb", "rb", "lt", "rt", "ls", "rs", "back", "
 GAME_LEFT_DEFAULT: dict[str, str] = {        # movement + menus ("left hand on WASD")
     "open": "walk",
     "fist": "sprint",
-    "thumb": "tap:e",                        # inventory
+    "thumb+middle": "tap:e",                 # inventory (composed pose: bare thumb fired
+                                             # whenever a fist formed/opened - play15)
     "pinky": "tap:f5",                       # camera view
     "thumb+pinky": "tap:esc",                # pause menu
     "index+middle": "tap:esc",               # pause menu (easy V-sign alternative, play15)

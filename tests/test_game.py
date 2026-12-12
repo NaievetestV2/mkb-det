@@ -15,8 +15,8 @@ from gesturectl.commands import (KeyDown, KeyUp, LookVelocity, MouseDown, MouseU
 from gesturectl.config import Config
 from gesturectl.detector import AirObservation
 from gesturectl.game_control import (HeadLook, GameControl, GamepadControl, PoseAction,
-                                     LOOK_FACE_GAP, LOOK_PITCH_EDGE_MAX, assign_players,
-                                     stick_vector)
+                                     LOOK_FACE_GAP, LOOK_PITCH_EDGE_BOOST, LOOK_PITCH_EDGE_MAX,
+                                     assign_players, stick_vector)
 from gesturectl.gamepad import NEUTRAL, PadState, RecordingGamepad
 from gesturectl.head import head_angles
 from gesturectl.hotkeys import GlobalHotkeys
@@ -403,11 +403,12 @@ def test_hard_nod_past_the_comfort_range_keeps_gaining_pitch_travel():
     look, t = calibrated(cfg)
     follow(look, synth.face(nose=(0, cfg.look_range_y * FW)), t0=t)      # nod exactly at the range
     assert look.pitch_pos == pytest.approx(cfg.look_pitch_follow, rel=0.1)
-    hard = cfg.look_range_y + 0.5 * (cfg.look_range_y - cfg.look_deadzone_y)
+    hard = cfg.look_range_y + 0.5 * (cfg.look_range_y - cfg.look_deadzone_y)   # eff_raw 1.5
     follow(look, synth.face(nose=(0, hard * FW)), frames=60, t0=t)       # harder: more travel
-    assert look.pitch_pos == pytest.approx(LOOK_PITCH_EDGE_MAX * cfg.look_pitch_follow, rel=0.1)
+    expect = (1.5 + LOOK_PITCH_EDGE_BOOST * 0.5) * cfg.look_pitch_follow  # below the cap
+    assert look.pitch_pos == pytest.approx(expect, rel=0.1)
     follow(look, synth.face(nose=(0, -hard * FW)), frames=90, t0=t)      # hard up-nod: symmetric
-    assert look.pitch_pos == pytest.approx(-LOOK_PITCH_EDGE_MAX * cfg.look_pitch_follow, rel=0.1)
+    assert look.pitch_pos == pytest.approx(-expect, rel=0.1)
 
 
 def test_gui_cursor_mode_steers_the_pointer_and_suppresses_walking():
@@ -440,6 +441,33 @@ def test_gui_keyboard_pose_and_easy_esc_pose():
     d.clear()
     d.frame(left=synth.pose("index+middle"), face=FACE, n=30)
     assert Tap("esc") in d.out
+
+
+def test_ring_and_pinky_count_extended_at_relaxed_curls():
+    """Ring/pinky often cannot reach the 95-degree straight band in isolation
+    (shared extensors - play15 live): a ring bent ~110 degrees still counts as
+    extended in 3D, and a short 2D reach counts in the 2D fallback."""
+    from gesturectl.hand_pose import PoseTracker, finger_curl
+
+    pts = [list(p) for p in synth.hand(ring=True, pinky=True)]
+    pip = pts[14]
+    c, s = math.cos(math.radians(95)), math.sin(math.radians(95))
+    for i in (15, 16):      # bend the ring tip segment ~95 degrees at the PIP joint
+        dx, dy = pts[i][0] - pip[0], pts[i][1] - pip[1]
+        pts[i] = [pip[0] + dx * c - dy * s, pip[1] + dx * s + dy * c]
+    w = [tuple(p) + (0.0,) for p in pts]
+    curl = finger_curl(w, (0, 13, 14, 15, 16))
+    assert 95.0 < curl < 120.0                       # the unrelaxed band would call it folded
+    pose = PoseTracker().raw(synth.hand(ring=True, pinky=True), w)
+    assert "ring" in pose.split("+") and "pinky" in pose.split("+")
+
+    pts2 = [list(p) for p in synth.hand(ring=True)]
+    wrist, pip2 = pts2[0], pts2[14]
+    ux, uy = pip2[0] - wrist[0], pip2[1] - wrist[1]
+    n = math.hypot(ux, uy)
+    pts2[16] = [wrist[0] + ux / n * (0.94 * n), wrist[1] + uy / n * (0.94 * n)]   # 94% of PIP reach
+    pose2 = PoseTracker().raw([tuple(p) for p in pts2])
+    assert "ring" in pose2.split("+")
 
 
 def test_a_turn_held_far_keeps_turning_at_near_full_rate():
@@ -518,8 +546,8 @@ def test_yaw_eases_off_at_full_pitch():
     feet; the yaw rate is damped there (gimbal zone), full rate at level pitch."""
     cfg = Config()
     look, t = calibrated(cfg)
-    *_, v, _ = follow(look, synth.face(nose=(-0.3 * FW, 0.5 * FW)), t0=t)   # yawed + fully nodded
-    assert look.pitch_pos == pytest.approx(LOOK_PITCH_EDGE_MAX * cfg.look_pitch_follow, abs=5)
+    *_, v, _ = follow(look, synth.face(nose=(-0.3 * FW, cfg.look_range_y * FW)), t0=t)   # yawed + fully nodded
+    assert look.pitch_pos == pytest.approx(cfg.look_pitch_follow, abs=5)
     assert 0 < v[0] < 0.5 * cfg.look_speed
 
 
@@ -641,7 +669,7 @@ def test_azerty_walk_keys():
 def test_menu_pose_stops_walking():
     d = start_walking(game())
     d.frame(left=walk_hand(0, -0.5), face=FACE, n=3)
-    d.frame(left=synth.pose("thumb"), face=FACE, n=15)
+    d.frame(left=synth.pose("thumb+middle"), face=FACE, n=15)
     assert KeyUp("w") in d.inputs() and Tap("e") in d.inputs() and d.c.keys == []
 
 
@@ -660,7 +688,7 @@ def test_jump_while_walking_both_hands_at_once():
 
 
 def test_taps_and_scroll_fire_once_per_pose():
-    d = game().frame(left=synth.pose("thumb"), right=synth.pose("index+pinky"), n=40)
+    d = game().frame(left=synth.pose("thumb+middle"), right=synth.pose("index+pinky"), n=40)
     assert sorted(map(repr, d.inputs())) == sorted(map(repr, [Tap("e"), Scroll(-1)]))
     d.frame(left=synth.pose("open"), right=synth.pose("open"), n=4)
     d.frame(left=synth.pose("pinky"), right=synth.pose("thumb+index"), n=15)
