@@ -228,6 +228,14 @@ class BtHidPad:
                     pass        # best-effort: a wedged/unpowered adapter rejects Set;
                                 # registration below is the real test, and the desktop
                                 # Bluetooth toggle can power it from the GUI
+            try:
+                # the PHONE scans for the adapter's alias, not our profile name -
+                # without this it lists the machine name and the pad is "invisible"
+                props.Set("org.bluez.Adapter1", "Alias", self.name, signature="ssv")
+                props.Set("org.bluez.Adapter1", "DiscoverableTimeout",
+                          dbus.UInt32(0), signature="ssv")   # never time out mid-pair
+            except Exception:
+                pass
             manager = bus.get_object("org.bluez", "/org/bluez")
             profile_manager = dbus.Interface(manager, "org.bluez.ProfileManager1")
             # NOTE: this BlueZ generation takes ONE UUID string (signature osa{sv}),
