@@ -673,11 +673,13 @@ class PadHand:
         self.buttons: set[str] = set()
         self.thumb_raw: tuple[float, float] | None = None     # thumb vs index knuckle, no rest yet
         self._reach = 0.0                       # furthest thumb offset this excursion
+        self._prev_thumb: tuple[float, float] | None = None   # last frame's thumb (steadiness)
 
     def recalibrate(self) -> None:
         self.samples, self.seen, self.rest = [], 0, None
         self.thumb_raw = None
         self._reach = 0.0
+        self._prev_thumb = None
 
     @staticmethod
     def thumb(p: Sequence[Point]) -> Point:
@@ -691,22 +693,37 @@ class PadHand:
         if not p:
             self.thumb_raw = None
             self._reach = 0.0
+            self._prev_thumb = None
             return
         tx, ty = self.thumb(p)
         curl_i = self.pose.curls.get("index", 0.0)
         curl_m = self.pose.curls.get("middle", 0.0)
         self.thumb_raw = (tx, ty)
+        thumb_speed = (0.0 if self._prev_thumb is None else
+                       math.hypot(tx - self._prev_thumb[0], ty - self._prev_thumb[1]))
+        self._prev_thumb = (tx, ty)
         if self.rest is None:
             self.seen += 1
-            if self.samples:                    # only steady frames count as the rest: a rest
+            # Only non-presenting frames can become the rest: presenting OPEN
+            # hands at startup has thumbs spread far from their play position,
+            # and a rest learnt there biases every stick direction for the whole
+            # session (play18 recording: median thumb offset ~0.9 hand sizes
+            # from the learnt rest).
+            grip_pose = self.pose.pose != "open"
+            if grip_pose and self.samples:      # only steady frames count as the rest: a rest
                 med = [median(s[i] for s in self.samples) for i in range(4)]
                 slacks = (PAD_REST_SLACK, PAD_REST_SLACK, PAD_CURL_SLACK, PAD_CURL_SLACK)
                 if any(abs(v - m) > sl for v, m, sl in
                        zip((tx, ty, curl_i, curl_m), med, slacks)):
                     self.samples = []
-            self.samples.append((tx, ty, curl_i, curl_m))
-            if len(self.samples) < REST_FRAMES and self.seen < REST_GIVE_UP:
-                return
+            if grip_pose:
+                self.samples.append((tx, ty, curl_i, curl_m))
+            if len(self.samples) < REST_FRAMES:
+                if self.seen < REST_GIVE_UP:
+                    return
+                if not self.samples:            # never gripped yet: keep waiting, latch nothing
+                    self.seen = 0
+                    return
             self.rest = tuple(median(s[i] for s in self.samples) for i in range(4))  # type: ignore[assignment]
         c, (rx, ry, ri, rm) = self.cfg, self.rest
         # unmirrored camera: thumb moving to the user's right = image left.
@@ -733,6 +750,15 @@ class PadHand:
         if pressing:
             self._press_button(off)
         else:
+            if thumb_speed < 0.01 and mag >= c.stick_range:
+                # Slow re-centring: a thumb held steady off-centre becomes the
+                # centre over ~250 frames (startup rest can be biased vs play
+                # posture by ~1 hand size - play18 recording). Deliberate moving
+                # pushes never adapt; held pushes decay only ~12% over 3 s.
+                rx += (tx - rx) * 0.004
+                ry += (ty - ry) * 0.004
+                self.rest = (rx, ry, ri, rm)
+                off = (-(tx - rx), ty - ry)
             self.stick = stick_vector(off, c.stick_deadzone, c.stick_range)
         # trigger: middle finger pressing into the grip (analogue by extra bend)
         bend_m = curl_m - rm

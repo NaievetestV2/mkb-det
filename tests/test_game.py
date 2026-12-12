@@ -895,6 +895,27 @@ def test_multi_person_detector_searches_full_frame():
         two.close()
 
 
+def test_rest_is_learnt_from_grip_pose_not_presenting_hands():
+    """Startup rest from open presenting hands biased every stick direction by
+    ~1 hand size (play18 recording). Rest samples only count in grip pose
+    (index+middle curled, as holding the pad)."""
+    d = pad()
+    d.frame(left=synth.pose("open"), right=synth.pose("open"), n=30)
+    assert d.c.left.rest is None and d.c.right.rest is None
+    d.frame(left=grip(), right=grip(), n=10)
+    assert d.c.left.rest is not None and d.c.right.rest is not None
+
+
+def test_steady_thumb_recentres_a_biased_rest():
+    """A thumb that habitually settles off-centre slowly becomes the centre, so
+    stick directions stop being eaten on one side (play18 recording: median
+    thumb offset ~0.9 hand sizes from the startup rest)."""
+    d = pad().frame(left=grip(), right=grip(), n=10)      # rest learnt centred
+    d.frame(left=grip(thumb=(0.30, 0.30)), n=600)        # thumb habitually down-right of it
+    s = last_state(d)
+    assert abs(s.lx) < 0.5 and abs(s.ly) < 0.5           # centre crept to the habit
+
+
 def test_gamepad_thumbs_are_the_sticks():
     d = pad().frame(left=grip(), right=grip(), n=10)            # rest learnt
     assert last_state(d) == NEUTRAL

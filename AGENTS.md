@@ -543,6 +543,17 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   also exposed the 2-player bug: `AirDetector` ROI zoom cropped detection to the
   primary face, so player 2 was never detected — multi-person now searches the
   full frame, and recordings store faces/hands_all/world_all.
+- **Stick rest follows the play grip (play18 live, "joycons rarely move / wrong
+  direction / stop after 2 secs"):** replaying the user's recording showed the
+  thumb sitting a median ~0.9–1.2 hand sizes from the startup-learnt rest — the
+  rest was learnt from presenting open hands, not the play grip, biasing every
+  direction. Fixes in `PadHand`: rest samples only count outside the fully-open
+  presenting pose (never-gripped keeps waiting instead of latching nothing),
+  near-centre fast re-centring (existing), plus slow re-centring
+  (0.004/frame) whenever the thumb is steady and not pressing, so a habitual
+  settle point becomes the centre within ~a minute of play. Tests:
+  `test_rest_is_learnt_from_grip_pose_not_presenting_hands`,
+  `test_steady_thumb_recentres_a_biased_rest`.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
