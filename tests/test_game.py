@@ -877,7 +877,7 @@ def grip(thumb=(0.0, 0.0), index="bent", middle=False, ring=False, pinky=False):
 def test_gamepad_thumbs_are_the_sticks():
     d = pad().frame(left=grip(), right=grip(), n=10)            # rest learnt
     assert last_state(d) == NEUTRAL
-    d.frame(left=grip(thumb=(0, -0.6)), right=grip(thumb=(0.6, 0)), n=1)
+    d.frame(left=grip(thumb=(0, -0.10)), right=grip(thumb=(0.10, 0)), n=1)   # at full stick travel
     s = last_state(d)
     assert (s.lx, s.ly) == (pytest.approx(0, abs=1e-6), pytest.approx(-1))
     assert (s.rx, s.ry) == (pytest.approx(1), pytest.approx(0, abs=1e-6))
@@ -901,17 +901,17 @@ def test_middle_press_is_trigger_and_index_press_is_bumper():
 
 
 def test_thumb_lift_and_press_is_face_and_dpad_buttons():
-    """Right thumb reaches out toward a face button then presses down (retracts):
-    right -> B (stick reads 0 while pressing). Left thumb same -> D-pad directions.
-    Open hand still gives Start."""
+    """Thumb zone = button (physical-pad model, play18 follow-up): moving the thumb
+    off the stick into a quadrant past full stick travel presses that button and
+    holds it while there (stick reads 0); returning releases it. Right -> B,
+    left -> D-pad. Open hand still gives Start."""
     d = pad().frame(left=grip(), right=grip(), n=10)
-    d.frame(right=grip(thumb=(0.45, 0)), n=2)                       # reach out: no press yet
-    assert "b" not in last_state(d).buttons
-    d.frame(right=grip(thumb=(0.30, 0)), n=2)                       # retract = press down
+    d.frame(right=grip(thumb=(0.25, 0)), n=2)                       # into the B zone
     s = last_state(d)
     assert "b" in s.buttons and s.rx == 0.0
-    d.frame(left=grip(thumb=(-0.30, -0.45)), right=grip(), n=2)     # left thumb reaches up-left
-    d.frame(left=grip(thumb=(-0.20, -0.30)), n=2)                   # ...and presses: D-pad up
+    d.frame(right=grip(thumb=(0.05, 0)), n=2)                       # back on the stick: released
+    assert "b" not in last_state(d).buttons
+    d.frame(left=grip(thumb=(-0.20, -0.30)), right=grip(), n=2)     # left thumb up-left: D-pad up
     s = last_state(d)
     assert "up" in s.buttons and "b" not in s.buttons
     d.frame(left=grip(), right=grip(middle=True, ring=True, pinky=True, index="straight"), n=5)
@@ -1239,10 +1239,10 @@ def test_pipeline_gamepad_pause_centres_pad():
     frame = np.zeros((480, 640, 3), np.uint8)
     for i in range(15):
         pipe.process(frame, i * DT)
-    obs.hands["right"] = grip(thumb=(0, 0.45))          # thumb reaches down...
+    obs.hands["right"] = grip(thumb=(0, 0.45))          # thumb into the A zone (below the stick)...
     for i in range(15, 18):
         pipe.process(frame, i * DT)
-    obs.hands["right"] = grip(thumb=(0, 0.30))          # ...and presses: face button A
+    obs.hands["right"] = grip(thumb=(0, 0.30))          # ...still in the zone: A held
     for i in range(18, 21):
         pipe.process(frame, i * DT)
     assert g.states[-1].buttons == {"a"}

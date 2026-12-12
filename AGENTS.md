@@ -526,6 +526,12 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   again (`stick_range` 0.13→0.10, deadzone 0.03→0.02) after "thumb has to reach
   too far for the left joystick" — if a specific direction is still far, suspect
   2D projection of forward pushes and add per-axis gain next.
+- **Buttons by thumb zone, not reach-retract (play18 follow-up):** "everything feels
+  so apart, my thumbs are not that long" — the ≥0.34 hand-size reach-then-retract
+  excursion was too far. Presses are now positional like the physical pad: thumb
+  past `PAD_PRESS_ENTER` 0.16 (just beyond full stick travel 0.10) in a quadrant
+  IS that button, held while there, exit hysteresis at `PAD_PRESS_EXIT` 0.12;
+  stick reads 0 while pressing. Stick travel unchanged this round.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
