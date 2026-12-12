@@ -201,6 +201,14 @@ LOOK_DRIFT_WARMUP = 30.0   # seconds after calibration during which the neutral 
                        # alone: the first frames are exactly where the neutral came from,
                        # and following them would undo the calibration (measured: a 1 s
                        # turn came out 5% short with no warm-up).
+LOOK_DRIFT_PITCH_GUARD = 0.12  # fw: pitch drift engages while |pitch offset| <= this, even
+                       # though 1.5x the pitch deadband is only ~0.045-0.06 fw. Measured
+                       # posture sink is ~0.1 fw (see LOOK_DRIFT_TAU), which the deadband
+                       # guard can never absorb: live_play14's working pitch sat at
+                       # +0.09..+0.16 fw for minutes, so pitch_pos parked ~+30 px down and
+                       # nods felt dead. A held deliberate nod inside the guard decays at
+                       # tau 90 s (~20% over a 20 s stare-down) - slow enough to ignore,
+                       # fast enough to un-park a settled posture within a session.
 LOOK_RECENTRE_CHASE = 0.25   # face widths per second the neutral follows the pose once the
                        # deflection is past look_recenter(_y). Rate-limited on purpose: the
                        # deflection (hence the turn rate) then relaxes smoothly to the
@@ -405,10 +413,12 @@ class HeadLook:
         * not during LOOK_DRIFT_WARMUP after calibration - the pose the neutral was
           learnt from is exactly the one being seen, so following it undoes the
           calibration (a 1 s turn came out 5% short without this);
-        * per axis, only while that axis's offset is small (<= 1.5x the deadband):
-          posture sink creeps in through small offsets, while a deliberate lean - or a
-          turn the recentre chase has just settled at its inner point - must keep its
-          neutral, or the rotation would slowly die (the chase owns far turns).
+        * per axis, only while that axis's offset is small (<= 1.5x the deadband, except
+          pitch whose guard is LOOK_DRIFT_PITCH_GUARD - the measured ~0.1 fw posture sink
+          exceeds 1.5x the tiny pitch deadband): posture sink creeps in through small
+          offsets, while a deliberate lean - or a turn the recentre chase has just
+          settled at its inner point - must keep its neutral, or the rotation would
+          slowly die (the chase owns far turns).
         """
         if self._neutral_at is None or t - self._neutral_at < LOOK_DRIFT_WARMUP:
             return off                            # fresh neutral: leave it alone
@@ -424,7 +434,10 @@ class HeadLook:
         adj = [off[0], off[1]]
         for i in (0, 1):
             dead = self.cfg.look_deadzone if i == 0 else self.cfg.look_deadzone_y
-            if abs(off[i]) <= 1.5 * dead:
+            guard = 1.5 * dead
+            if i == 1:      # pitch: absorb the measured ~0.1 fw posture sink (see constant)
+                guard = max(guard, LOOK_DRIFT_PITCH_GUARD)
+            if abs(off[i]) <= guard:
                 new[i] += off[i] * f
                 adj[i] = off[i] * (1.0 - f)
         self.head.neutral = (new[0], new[1])

@@ -60,23 +60,29 @@ class Config:
                                  # p50 0.08 / p90 0.34 fw, so the response must stay
                                  # proportional across the whole usable range instead of
                                  # saturating - "small grid" (play10/play11, user verdict)
-    look_range_y: float = 0.30   # nod deflection (face widths, eye-based pitch measure)
+    look_range_y: float = 0.22   # nod deflection (face widths, eye-based pitch measure)
                                  # where the pitch follow reaches its travel limit;
-                                 # measured eye pitch spans ~0.5 fw over a full nod
+                                 # measured eye pitch spans ~0.5 fw over a full nod, and a
+                                 # natural working down-nod is ~+0.18 fw (live_play14), so
+                                 # 0.22 puts an ordinary nod near full travel
     look_deadzone: float = 0.12   # yaw safe zone (face widths, ~9 deg): inside it the view
                                   # never turns, leaving room for error and course
                                   # correction; rest jitter is ~0.01 fw
-    look_deadzone_y: float = 0.04  # pitch safe zone (eye-based fw, ~7 deg): pitch fw-per-
+    look_deadzone_y: float = 0.03  # pitch safe zone (eye-based fw, ~6 deg): pitch fw-per-
                                   # degree is ~2.4x smaller than yaw, so a shared deadband
                                   # would leave pitch dead for ordinary small nods
-    look_speed: float = 180.0    # mouse pixels per second of yaw turning at full deflection
-                                 # (a ~65 deg lean; ~110 deg/s at the user's 100% MC sens).
+    look_speed: float = 140.0    # mouse pixels per second of yaw turning at full deflection
+                                 # (a ~65 deg lean; ~85 deg/s at the user's 100% MC sens).
                                  # Typical leans land at 20-50 px/s - continuous motion,
                                  # not 1px pulses (play12: at 120 with curve 1.2 the p90
-                                 # lean produced only ~13 px/s, which feels sequential)
-    look_curve: float = 1.0      # yaw deflection weighting: linear - the wide range itself
-                                 # spreads the response; expo weighting starved typical
-                                 # leans down to pulse territory (play12)
+                                 # lean produced only ~13 px/s, which feels sequential;
+                                 # play14 live: 180 linear measured moving-p90 52 px/s,
+                                 # max 110 - sustained while the head is turned, so aim
+                                 # corrections overshot)
+    look_curve: float = 1.4      # yaw deflection weighting: mild expo so corrections just
+                                 # past the deadband creep while a deliberate lean still
+                                 # reaches full rate (play14; linear 1.0 at speed 180 was
+                                 # measured too fast live)
     look_pitch_follow: float = 90.0    # pitch is bounded, so it FOLLOWS instead of rate:
                                  # px of view pitch at full nod deflection (~55 deg at the
                                  # user's sens, kept clear of Minecraft's ±89.89 deg clamp

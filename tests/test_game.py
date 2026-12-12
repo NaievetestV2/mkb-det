@@ -373,6 +373,26 @@ def test_a_posture_that_stays_put_becomes_the_new_neutral():
     assert abs(look.value[1]) < 0.02                   # neutral followed: no slow sink
 
 
+def test_a_settled_pitch_posture_within_the_sink_guard_becomes_neutral():
+    """live_play14: the working pitch sat ~+0.1 fw from the calibration neutral for
+    minutes (settling in / leaning toward the screen). 1.5x the pitch deadband was
+    0.045 fw, so pitch drift never engaged and pitch_pos parked ~+30 px pitched down -
+    nods moved it only +-15 px around the park and looking up/down felt dead. The pitch
+    drift guard is the measured sink size (LOOK_DRIFT_PITCH_GUARD)."""
+    cfg = Config()
+    look, t = calibrated(cfg)
+    face = synth.face(nose=(0, 0.10 * FW))              # settled ~0.10 fw below neutral pitch
+    for _ in range(int(40 / DT)):                       # past the drift warm-up: parked
+        look.update(face, t)
+        t += DT
+    assert look.pitch_pos > 20                          # the park the user felt
+    for _ in range(int(300 / DT)):                      # keep sitting there: drift absorbs it
+        look.update(face, t)
+        t += DT
+    assert abs(look.value[1]) < 0.05
+    assert abs(look.pitch_pos) < 5                      # view back at level in the settled posture
+
+
 def test_a_turn_held_far_keeps_turning_at_near_full_rate():
     """Holding the head far turned (inside the valid range) is how a long turn is asked
     for on the wide grid: the deflection stays near the top of the range and the view

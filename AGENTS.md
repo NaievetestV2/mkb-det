@@ -375,6 +375,39 @@ projects before more assumptions, and authorized live mouse/key experiments. Fin
 - pynput `mouse.Controller.move(dx,dy)` verified relative (position += delta) - backend
   semantics were never the warp source.
 
+### play14 (live, real camera - user present): yaw still too fast, pitch park
+
+User live verdict: turn rate still too fast; looking up/down "still doesn't work".
+Replay of the session recording (`live_play14.jsonl`, 100% face presence):
+
+- **Yaw too fast:** post-calibration |vx| p90 40 px/s, p99 68, max 110 (≈24°/s typical,
+  67°/s peaks at the user's ~100% MC sens, 0.61°/px), and the rate *sustains* while the
+  head is held turned, so aim corrections overshoot. Retuned: `look_speed` 180→140,
+  `look_curve` 1.0→1.4. Replay of the same recording under the new numbers: moving-frame
+  p90 52→29 px/s, max 110→75.
+- **Pitch park (root cause of "up/down doesn't work"):** pitch follow worked early
+  (pitch_pos −77…+44 in the first 50 s), but the working posture settled at raw pitch
+  +0.09…+0.16 fw above the calibration neutral and stayed there for minutes. `_drift`
+  only absorbs offsets ≤1.5×deadband — 0.045 fw for pitch, below the measured ~0.1 fw
+  posture sink — so the neutral never adapted and pitch_pos parked ~+30 px (≈18° down)
+  for the rest of the session; nods moved it only ±15 px around the park. Fix: pitch
+  drift guard is now `LOOK_DRIFT_PITCH_GUARD` 0.12 fw; replay shows late-session
+  pitch_pos back at 0…+12 px. Also `look_range_y` 0.30→0.22, `look_deadzone_y`
+  0.04→0.03: a natural down-nod measures only ~+0.18 fw in the eye-pitch measure
+  (up ~−0.26), so 0.30 left down-nods at half travel. Replay travel: −90…+64 px
+  (was −77…+44). Regression test:
+  `test_a_settled_pitch_posture_within_the_sink_guard_becomes_neutral`.
+- **Virtual-camera verification (user away):** pixel-warping a frontal photo does NOT
+  fake yaw — MediaPipe landmarks follow learned priors (a 194 px nose warp reads
+  ~0.06 fw; ≥300 px loses the face). Real yawed photos track perfectly (Germanicus
+  bust three-quarter view +0.361 fw, sd 0.0000 over 10 runs; mirrored −0.370). Fed via
+  v4l2loopback (`yuyv422` pipe to ffmpeg; cv2.VideoWriter cannot open V4L2 in OpenCV
+  5.1): the live chain confirmed — the recording shows sustained vx ≈ ±57 px/s during
+  yaw phases, exactly 0.0 at neutral over 40k frames, view frozen with no face.
+  Harness note: killing the feed mid-session starves the camera and the app exits via
+  its 10-failure fail-safe (by design — one "clean test" run commanded nothing because
+  the app had already exited).
+
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
 - **Multi-person**: `--players 1..4` **launch flag** (default 1 = unchanged; moved from
@@ -408,6 +441,16 @@ projects before more assumptions, and authorized live mouse/key experiments. Fin
   the error message says so when it happens. A wedged USB BT dongle shows as
   `Opcode 0x0c03 failed: -110` + "No default controller" while rfkill is clear: fix by
   cycling `/sys/bus/usb/devices/<dev>/authorized` 0→1 (sudo), not by restarting bluetoothd.
+- **Phone called the pad "a computer" (CoD fix):** Android categorizes Bluetooth devices
+  by Class of Device; the adapter classed itself Computer (0x007c0104), so the pad showed
+  as a PC, not a controller. Fixed outside the repo: the adapter now classes as
+  Peripheral/Gamepad **0x00000508**, persistent across bluetooth restarts via a systemd
+  drop-in (`/etc/systemd/system/bluetooth.service.d/cod.conf` adds CAP_NET_ADMIN/
+  CAP_NET_BIND_SERVICE/CAP_NET_RAW to bluetoothd's bounding set, plus
+  `ExecStartPost=/usr/local/sbin/mkb-set-cod.sh`, which retries
+  `hciconfig hci0 class 0x000508` until the interface is UP, journal markers `mkb-cod-*`).
+  bluetoothd 5.72 ignores `Class=` in main.conf and `btmgmt class` hangs under systemd;
+  hciconfig needs CAP_NET_RAW, which the stock bounding set lacks.
 - **DualSense grip mapping** (user redesign after play13: pinky actions retired as hard to
   use): thumbs = sticks; middle-finger extra bend = analogue triggers LT/RT; index extra
   bend = LB/RB; thumb leaves the stick, reaches into a quadrant and retracts (presses
