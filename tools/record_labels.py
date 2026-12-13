@@ -45,7 +45,18 @@ GUIDED = [                       # label, seconds. "rest" = neutral grip, no but
     ("left", 3.0), ("rest", 1.5), ("right", 3.0), ("rest", 1.5),
     ("lb", 2.0), ("rest", 1.0), ("rb", 2.0), ("rest", 1.0),
     ("lt", 2.0), ("rest", 1.0), ("rt", 2.0), ("rest", 1.5),
+    ("stick_l_right", 2.5), ("rest", 1.0), ("stick_l_left", 2.5), ("rest", 1.0),
+    ("stick_l_up", 2.5), ("rest", 1.0), ("stick_l_down", 2.5), ("rest", 1.0),
+    ("stick_r_right", 2.5), ("rest", 1.0), ("stick_r_left", 2.5), ("rest", 1.0),
+    ("stick_r_up", 2.5), ("rest", 1.0), ("stick_r_down", 2.5), ("rest", 2.0),
 ]
+
+STICK_PROMPTS = {                # guided stick marks -> what pad_eval expects the axis to do
+    "stick_l_right": ("left", "x", +1), "stick_l_left": ("left", "x", -1),
+    "stick_l_up": ("left", "y", -1), "stick_l_down": ("left", "y", +1),
+    "stick_r_right": ("right", "x", +1), "stick_r_left": ("right", "x", -1),
+    "stick_r_up": ("right", "y", -1), "stick_r_down": ("right", "y", +1),
+}
 
 
 def _pad():
@@ -174,8 +185,9 @@ def main() -> int:
         btns.flush()
 
     print("recording - Ctrl+C to stop")
-    print("both hands holding the pad must be IN the frame (pad up at chest height) -")
-    print("a pad in your lap is below the camera (lab1: 0 hands in 1564 frames)")
+    print("both EMPTY hands in the imaginary grip must be IN the frame, at pad height -")
+    print("holding the real pad up occludes your palms (lab2: hands seen only 40%, garbage")
+    print("landmarks); a pad in your lap is below the camera entirely (lab1: 0 hands)")
     mark("rest")
     frames, next_prompt, prompt_at = 0, 0, 0.0
     hands_seen, status_at = 0, 0.0
@@ -190,19 +202,25 @@ def main() -> int:
             obs = detector.detect(frame, t)
             recorder.write(t, (frame.shape[1], frame.shape[0]), obs)
             frames += 1
-            hands_seen += bool(obs.hands)
+            hands_seen += len(obs.hands) >= 2           # both hands: one hand is half a grip
             if t - status_at >= 5.0:                    # hands below the frame must be
                 status_at = t                           # visible HERE, not at eval time
                 pct = 100 * hands_seen / max(1, frames)
-                print(f"  [{t:6.1f}s] hands in frame: {pct:.0f}% of frames"
+                print(f"  [{t:6.1f}s] both hands in frame: {pct:.0f}% of frames"
                       + ("" if pct >= 50 else
-                         "  <-- raise both hands holding the pad into the frame!"))
+                         "  <-- raise both hands (empty grip, pad-height) into the frame!"))
             if guided and next_prompt < len(GUIDED) and time.monotonic() >= prompt_at:
                 label, dur = GUIDED[next_prompt]
                 mark(label)
-                print(f"  [{t:6.1f}s] " + (f"hold still: REST      ({dur:.1f}s)"
-                                            if label == "rest" else
-                                            f"press: {label.upper():<4}       ({dur:.1f}s)"))
+                if label in STICK_PROMPTS:
+                    side, axis, sign = STICK_PROMPTS[label]
+                    want = {"x": {1: "RIGHT", -1: "LEFT"}, "y": {1: "DOWN", -1: "UP"}}[axis][sign]
+                    what = f"push the {'LEFT' if side == 'left' else 'RIGHT'} stick {want} (imaginary grip)"
+                elif label == "rest":
+                    what = "hold still: REST"
+                else:
+                    what = f"press: {label.upper()}"
+                print(f"  [{t:6.1f}s] {what:<52}({dur:.1f}s)")
                 next_prompt += 1
                 prompt_at = time.monotonic() + dur
                 if next_prompt >= len(GUIDED):

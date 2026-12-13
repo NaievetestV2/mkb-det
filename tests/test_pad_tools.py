@@ -164,6 +164,25 @@ def test_record_labels_module_imports_and_lists_its_axes():
     import record_labels
     assert record_labels._axis_ranges(None) == {}
     assert "GUIDED" in dir(record_labels)
+    assert any(lbl == "stick_r_right" for lbl, _d in record_labels.GUIDED)
+
+
+def test_guided_stick_prompts_check_direction_on_clean_landmarks(tmp_path, monkeypatch, capsys):
+    """lab2 held a real pad up: the pad occludes the palms, landmarks were garbage
+    and stick agreement was chance. Guided takes (empty grip, prompted pushes)
+    check direction on clean landmarks instead - right must agree, and a pushed
+    wrong way must be reported REVERSED, not shrugged at."""
+    labels = [{"t0": 0.0}, {"t": 0.0, "mark": "rest"},
+              {"t": 1.0, "mark": "stick_r_right"}, {"t": 3.0, "mark": "rest"}]
+    for name, thumb, expect in (("good", (0.30, 0), "x agrees 100%"),
+                                ("bad", (-0.30, 0), "REVERSED")):
+        frames = [_frame(i * DT, right=grip() if i < 10 else grip(thumb=thumb))
+                  for i in range(40)]
+        prefix = tmp_path / name
+        _write(prefix, frames, labels)
+        out = _run(monkeypatch, capsys, prefix)
+        assert "stick vs the guided prompts" in out, out
+        assert expect in out, out
 
 
 def test_pad_eval_warns_when_the_hands_were_never_in_frame(tmp_path, monkeypatch, capsys):

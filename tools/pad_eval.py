@@ -371,6 +371,53 @@ def stick_report(frames, labels, states):
                       f"\"moves the other way\" bug, and this take proves it")
 
 
+# Guided-take stick prompts (tools/record_labels.py STICK_PROMPTS; mirrored here so
+# this tool stays standalone): "stick_r_up" means the user was asked to push the right
+# stick up then, so ly/ry must read negative on those frames.
+STICK_MARKS = {
+    "stick_l_right": ("left", "x", +1), "stick_l_left": ("left", "x", -1),
+    "stick_l_up": ("left", "y", -1), "stick_l_down": ("left", "y", +1),
+    "stick_r_right": ("right", "x", +1), "stick_r_left": ("right", "x", -1),
+    "stick_r_up": ("right", "y", -1), "stick_r_down": ("right", "y", +1),
+}
+STICK_ATTR = {"left": {"x": "lx", "y": "ly"}, "right": {"x": "rx", "y": "ry"}}
+
+
+def guided_stick_report(frames, steps, lag, states):
+    """App stick vs the prompted pushes of a guided take (no pad connected).
+
+    Holding a real pad up occludes the palms (lab2: chance-level agreement on
+    garbage landmarks), so guided takes check direction on clean air-grip
+    landmarks instead: during a "stick_r_right" mark the app's rx must be > 0.
+    """
+    counts = {(s, a): [0, 0] for s in ("left", "right") for a in ("x", "y")}
+    for (t, _size, _obs), st in zip(frames, states):
+        for name in truth_lookup(steps, t - lag):
+            if name not in STICK_MARKS:
+                continue
+            side, axis, sign = STICK_MARKS[name]
+            v = getattr(st, STICK_ATTR[side][axis])
+            if abs(v) < 0.15:
+                continue
+            counts[(side, axis)][1] += 1
+            counts[(side, axis)][0] += 1 if (v > 0) == (sign > 0) else 0
+    if not any(tot for _agree, tot in counts.values()):
+        print("\nstick vs the guided prompts: the app's stick never moved on a "
+              "prompted push - cannot judge")
+        return
+    print("\nstick vs the guided prompts:")
+    for side in ("left", "right"):
+        parts = []
+        for axis in ("x", "y"):
+            agree, tot = counts[(side, axis)]
+            parts.append(f"{axis} agrees {100 * agree // tot}% ({tot} frames)" if tot
+                         else f"{axis} n/a")
+            if tot >= 10 and agree / tot < 0.25:
+                parts.append(f"-> {side} stick {axis} is REVERSED on clean landmarks: "
+                             f"the \"moves the other way\" bug, proven")
+        print(f"  {side:5}: " + "   ".join(parts))
+
+
 # --- main ------------------------------------------------------------------------------------
 
 def main() -> int:
@@ -454,6 +501,8 @@ def main() -> int:
                   f"below are meaningless on this take.")
 
     stick_report(frames, labels, states)
+    if not labels.axis_events:
+        guided_stick_report(frames, steps, lag, states)
 
     print("\ncurrent mapper vs the pad:")
     print(f"  {'button':6} {'truth':>7} {'app':>7} {'prec':>6} {'recall':>6}")

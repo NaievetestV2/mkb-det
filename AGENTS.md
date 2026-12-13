@@ -742,6 +742,15 @@ that loop first, because guessing the press mapping again is exactly what has fa
   and lt/rt are now scored from the trigger floats (they are analogue, never in
   `PadState.buttons`, so they read 0 forever). Retake protocol: pad up at chest height, both
   hands in frame, each button held 2-3 s.
+- **lab2 (real pad held up): that protocol is invalid - the pad occludes the palms.** Hands
+  seen 40% (best in the last 20 s), face buttons were taps (a 8f, b 6f, x 6f, y 1f, bumpers/
+  triggers never pressed) and stick agreement was chance-level (L 48%/38%, R 36%/18% on small
+  n) - garbage landmarks, NOT evidence of a sign bug; nothing was flipped on it. The empty
+  imaginary grip is what the tracker sees well, so training moved to guided air gestures:
+  `record_labels --no-pad` prompts buttons AND stick directions (`stick_l_up` ... in
+  `STICK_PROMPTS`); `pad_eval.guided_stick_report` checks app axis sign on those marks on
+  clean landmarks. Live counter now requires BOTH hands. Test:
+  `test_guided_stick_prompts_check_direction_on_clean_landmarks`.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
@@ -837,6 +846,7 @@ EaglercraftX/mcraft.fun and virtual gamepad on Windows; AVX-less CPU speed; user
 tuning + Thai default templates; future items from report §5.5 (GUI settings page, auto-calibrate,
 face-mode drag/scroll, word prediction).
 
-Waiting on the user: one labeled take (`tools/record_labels.py` with the BT pad, ~1-2 min) so
-`tools/pad_eval.py --emit` can decide the gamepad press mapping from data (pinch vs lift) and
-confirm the stick axes against the real pad.
+Waiting on the user: one GUIDED take (`tools/record_labels.py PREFIX --no-pad`, empty-hand
+imaginary grip in frame, ~2 min following the prompts) so `tools/pad_eval.py --emit` can decide
+the gamepad press mapping from data (lift vs pinch) and confirm the stick axes on clean
+landmarks. Do NOT retry the hold-a-real-pad-up protocol: it occludes the palms (lab2).
