@@ -751,6 +751,21 @@ that loop first, because guessing the press mapping again is exactly what has fa
   `STICK_PROMPTS`); `pad_eval.guided_stick_report` checks app axis sign on those marks on
   clean landmarks. Live counter now requires BOTH hands. Test:
   `test_guided_stick_prompts_check_direction_on_clean_landmarks`.
+- **lab3 (guided lift-and-land, performed deliberately): lift-and-land cannot HOLD a button.**
+  879 frames, each prompt held ~3 s. Right stick confirmed (90%/90% on prompted pushes);
+  lift-and-land recall ~0 for a/b/x/up/right - during the holds the median thumb offset was
+  ~0.00 hand sizes (land, then settle back to centre) and |dh| only spiked transiently
+  (max 0.4, median at rest level), so there is no held signal to latch. Rest position also
+  wanders 0.1-0.27 hand sizes between segments, re-confirming why positional zones die.
+  Left-side prompts mostly lost the left hand (hands at y~600-660/720, bottom edge; `left`
+  prompt present 1/31 frames) - left stick remains unproven, not reversed. Also found:
+  **LB stuck on 50.5% of frames** (left index rest learnt at 77 deg vs ~125 deg grip;
+  right rest 132 deg, fine) - the bumper now has the trigger's drift baseline
+  (`_bump_base`, unconditional slow adapt: stuck bend 20-50 deg overlaps a deliberate
+  press, duration separates them; a >10 s deliberate hold self-releases). Replay: LB
+  50.5% -> 16.3%. Next: lab4 guided PINCH take (`record_labels --pinch`: thumb to
+  index/middle/ring/pinky fingertip per button, held) - pinch is holdable, has a tactile
+  endpoint, and is the measure MediaPipe is best at.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
@@ -846,7 +861,8 @@ EaglercraftX/mcraft.fun and virtual gamepad on Windows; AVX-less CPU speed; user
 tuning + Thai default templates; future items from report §5.5 (GUI settings page, auto-calibrate,
 face-mode drag/scroll, word prediction).
 
-Waiting on the user: one GUIDED take (`tools/record_labels.py PREFIX --no-pad`, empty-hand
-imaginary grip in frame, ~2 min following the prompts) so `tools/pad_eval.py --emit` can decide
-the gamepad press mapping from data (lift vs pinch) and confirm the stick axes on clean
-landmarks. Do NOT retry the hold-a-real-pad-up protocol: it occludes the palms (lab2).
+Waiting on the user: one GUIDED PINCH take (`tools/record_labels.py PREFIX --pinch`, empty-hand
+imaginary grip in frame CENTER - wrists mid-frame, not the bottom edge - following the pinch
+prompts, ~2 min) so `tools/pad_eval.py --emit` can measure pinch separability per button and
+confirm the left stick on in-frame landmarks. lab3 proved lift-and-land cannot hold a button;
+do not retry it or the hold-a-real-pad-up protocol (lab2 occlusion).

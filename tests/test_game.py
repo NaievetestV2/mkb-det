@@ -1054,6 +1054,25 @@ def test_a_settled_tighter_grip_does_not_hold_the_trigger():
     assert h.trigger < 0.05                 # ...and the baseline learnt it, so LT is off
 
 
+def test_a_settled_tighter_grip_does_not_hold_the_bumper():
+    """lab3 companion to the trigger drift: LB was held on 50% of frames because the
+    index rest learnt at startup stayed below the grip the hand settled into. The
+    index baseline now follows that drift (only while the bumper is not firing)."""
+    from gesturectl.game_control import PadHand
+    cfg = Config()
+    h = PadHand(cfg, cfg.pad_left_fingers, side="left")
+    rest2, rest3 = grip(index="straight", middle=True), to3d(grip(index="straight", middle=True))
+    for _ in range(12):
+        h.update(rest2, rest3)
+    assert h.rest is not None
+    bent2, bent3 = grip(middle=True), to3d(grip(middle=True))   # index now bent (grip settles)
+    h.update(bent2, bent3)
+    assert "lb" in h.buttons                              # reads as a press at first...
+    for _ in range(300):
+        h.update(bent2, bent3)
+    assert "lb" not in h.buttons                          # ...then the baseline learnt it
+
+
 def test_a_deliberate_squeeze_is_not_eaten_by_the_trigger_drift():
     """The drift guard must never eat a real squeeze: squeezing the middle finger
     hard and holding it keeps LT at full, however long it is held."""

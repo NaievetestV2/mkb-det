@@ -58,6 +58,20 @@ STICK_PROMPTS = {                # guided stick marks -> what pad_eval expects t
     "stick_r_up": ("right", "y", -1), "stick_r_down": ("right", "y", +1),
 }
 
+# --pinch takes (lab4): the face buttons/D-pad are pressed by pinching the thumb to a
+# fingertip and holding the pinch. Finger assignment mirrors the pad (index pinch is the
+# easiest, pinky the hardest - the least-used buttons get the hardest fingers).
+PINCH_INSTRUCT = {
+    "a": "PINCH right thumb to INDEX fingertip - hold",
+    "b": "PINCH right thumb to MIDDLE fingertip - hold",
+    "x": "PINCH right thumb to RING fingertip - hold",
+    "y": "PINCH right thumb to PINKY fingertip - hold",
+    "down": "PINCH left thumb to INDEX fingertip - hold",
+    "right": "PINCH left thumb to MIDDLE fingertip - hold",
+    "left": "PINCH left thumb to RING fingertip - hold",
+    "up": "PINCH left thumb to PINKY fingertip - hold",
+}
+
 
 def _pad():
     """record_pad's device picker (same dir), so both tools agree on what a pad is."""
@@ -122,6 +136,9 @@ def main() -> int:
     p.add_argument("--no-pad", action="store_true", help="never touch a controller")
     p.add_argument("--guided", action="store_true",
                    help="always run the prompt script (default: only when no pad)")
+    p.add_argument("--pinch", action="store_true",
+                   help="guided buttons are PINCHES (thumb to the named fingertip, held); "
+                        "bumper/trigger/stick prompts unchanged")
     p.add_argument("--no-guided", action="store_true", help="never prompt")
     p.add_argument("--camera", type=int, default=0)
     p.add_argument("--width", type=int, default=1280)    # same as the gamepad mode in
@@ -158,7 +175,7 @@ def main() -> int:
     if dev is not None:
         print(f"pad       -> {getattr(dev, 'name', '?')} ({getattr(dev, 'path', '?')})"
               " - press the real buttons while doing the hand gestures")
-    guided = a.guided or (dev is None and not a.no_guided)
+    guided = (a.guided or a.pinch or dev is None) and not a.no_guided
     print(f"get into your grip - recording starts in {a.countdown:.0f} s")
     warm_end = time.monotonic() + a.countdown
     while time.monotonic() < warm_end:          # warm the detector, record nothing yet
@@ -216,6 +233,8 @@ def main() -> int:
                     side, axis, sign = STICK_PROMPTS[label]
                     want = {"x": {1: "RIGHT", -1: "LEFT"}, "y": {1: "DOWN", -1: "UP"}}[axis][sign]
                     what = f"push the {'LEFT' if side == 'left' else 'RIGHT'} stick {want} (imaginary grip)"
+                elif a.pinch and label in PINCH_INSTRUCT:
+                    what = PINCH_INSTRUCT[label]
                 elif label == "rest":
                     what = "hold still: REST"
                 else:

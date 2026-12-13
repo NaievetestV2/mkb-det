@@ -672,6 +672,10 @@ class GameControl:
 PAD_BUMPER_BEND = 12.0    # degrees of extra index bend (pressing the index into the grip)
                           # past its rest curl that counts as LB/RB, like a DualSense bumper
                           # (was 25: a gripped index is already curled - play18 "RB not pressing")
+PAD_BUMPER_ADAPT = 0.01   # per-frame share of the index-curl baseline that follows the grip,
+                          # like PAD_TRIGGER_ADAPT: lab3 showed LB held on 50% of frames
+                          # because the index rest learnt at startup stayed below the grip
+                          # the hand settled into
 PAD_TRIGGER_DEAD = 10.0   # degrees of extra middle bend before LT/RT starts to rise
 PAD_TRIGGER_ADAPT = 0.012  # per-frame share of the middle-curl baseline that follows the
                            # grip. The rest curl is learnt once, but a hand settles into a
@@ -780,6 +784,8 @@ class PadHand:
         self._trig_base = 0.0                   # extra middle-curl degrees learnt as grip
                                                 # drift (see PAD_TRIGGER_ADAPT)
         self._bend_s = 0.0                      # smoothed middle bend driving the trigger
+        self._bump_base = 0.0                   # extra index-curl degrees learnt as grip
+                                                # drift (see PAD_BUMPER_ADAPT)
 
     @property
     def _orient(self) -> float:
@@ -810,6 +816,7 @@ class PadHand:
         self._dh_s = 0.0
         self._trig_base = 0.0
         self._bend_s = 0.0
+        self._bump_base = 0.0
 
     @staticmethod
     def thumb(p: Sequence[Point], w=None) -> Point:
@@ -908,6 +915,7 @@ class PadHand:
                     self._dh_s = 0.0
                     self._bend_s = 0.0
                     self._trig_base = 0.0
+                    self._bump_base = 0.0
                     off_s = self._off_s
 
                 if self._lift_frames < PAD_LIFT_FRAMES:
@@ -965,9 +973,18 @@ class PadHand:
             rate = (PAD_TRIGGER_ADAPT_FAST if self.trigger < PAD_TRIGGER_SMALL
                     else PAD_TRIGGER_ADAPT)
             self._trig_base += (curl_m - rm - self._trig_base) * rate
-        # bumper: index finger pressing harder than its grip curl
-        if curl_i - ri > PAD_BUMPER_BEND:
+        # bumper: index finger pressing harder than its grip curl. Same drift as the
+        # trigger (lab3: LB held on 50% of frames - left rest learnt at 77 deg vs a
+        # ~125 deg grip, a 20-50 deg stuck bend, the same range as a deliberate press).
+        # Magnitude cannot separate drift from a press, duration can: the baseline
+        # follows any positive bend slowly (tau ~100 frames), so a grip learnt wrong
+        # fixes itself in ~10 s while a press of a few seconds still fires; a bumper
+        # held deliberately for >10 s releases itself, which beats stuck-on forever.
+        bend_i = curl_i - ri - self._bump_base
+        if bend_i > PAD_BUMPER_BEND:
             self.buttons.add("lb" if self.side == "left" else "rb")
+        if bend_i > 0:
+            self._bump_base += bend_i * PAD_BUMPER_ADAPT
         # open hand -> Start/Back (config "open" entry names the button)
         if all(self.pose.state[1:]):
             self.buttons.add(self.fingers.get(

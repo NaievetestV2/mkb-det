@@ -165,6 +165,9 @@ def test_record_labels_module_imports_and_lists_its_axes():
     assert record_labels._axis_ranges(None) == {}
     assert "GUIDED" in dir(record_labels)
     assert any(lbl == "stick_r_right" for lbl, _d in record_labels.GUIDED)
+    # lab4 pinch assignment covers every face/D-pad button exactly once per hand
+    assert set(record_labels.PINCH_INSTRUCT) == {"a", "b", "x", "y",
+                                                 "up", "down", "left", "right"}
 
 
 def test_guided_stick_prompts_check_direction_on_clean_landmarks(tmp_path, monkeypatch, capsys):
