@@ -391,11 +391,13 @@ def guided_stick_report(frames, steps, lag, states):
     landmarks instead: during a "stick_r_right" mark the app's rx must be > 0.
     """
     counts = {(s, a): [0, 0] for s in ("left", "right") for a in ("x", "y")}
-    for (t, _size, _obs), st in zip(frames, states):
+    for (t, _size, obs), st in zip(frames, states):
         for name in truth_lookup(steps, t - lag):
             if name not in STICK_MARKS:
                 continue
             side, axis, sign = STICK_MARKS[name]
+            if not obs.hands.get(side):
+                continue            # only judge frames where the hand was seen
             v = getattr(st, STICK_ATTR[side][axis])
             if abs(v) < 0.15:
                 continue
@@ -413,8 +415,9 @@ def guided_stick_report(frames, steps, lag, states):
             parts.append(f"{axis} agrees {100 * agree // tot}% ({tot} frames)" if tot
                          else f"{axis} n/a")
             if tot >= 10 and agree / tot < 0.25:
-                parts.append(f"-> {side} stick {axis} is REVERSED on clean landmarks: "
-                             f"the \"moves the other way\" bug, proven")
+                parts.append(f"-> {side} stick {axis} reads REVERSED on these seen-hand "
+                             f"frames - check the take quality (presence/framing) before "
+                             f"flipping a sign")
         print(f"  {side:5}: " + "   ".join(parts))
 
 

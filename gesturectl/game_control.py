@@ -76,16 +76,17 @@ PAD_LIFT_GIVE_UP = 12             # a lift lasting longer than this (~1.2 s at 1
                                   # rest height is re-learnt from here and the stick comes
                                   # back, instead of leaving it dead ("doesnt go back to
                                   # joystick")
-PAD_LAND_MOVE = 0.14              # landing this far from the take-off spot (or already this
-                                  # far from the stick centre) = a button (the thumb moved to
-                                  # a different small area); closer = the stick simply sprang
-                                  # back and this spot becomes the new centre.
+PAD_LAND_MOVE = 0.14              # landing closer than this to the take-off spot (or to the
+                                  # stick centre) = the stick simply sprang back and this spot
+                                  # becomes the new centre. Farther landings press nothing
+                                  # (buttons are pinches now - lab3/lab4); the centre stays.
 PAD_LAND_RESWAY = 0.08            # a landing within this of the take-off spot is the same
-                                  # spot even if that spot is pushed out: spring return, not
-                                  # a press (a stick released at full tilt must not press the
-                                  # button that direction).
+                                  # spot (deliberate push-and-release spring return)
+PAD_RECENTRE_MIN = 25             # min frames between same-spot recentres (~2.5 s at 10 fps):
+                                  # height noise during a held push must not keep zeroing
+                                  # the stick or walking its centre
+PAD_RECENTRE_STICK_MIN = 10       # min frames between on-cap recentres
 PAD_LAND_STICK = 0.10             # inside this of the centre the thumb is back on the stick
-                                  # (a latched button releases here, without lifting)
 PAD_STICK_Y_GAIN = 1.5            # the palm's wrist->finger axis travels ~0.35 hand sizes
                                   # against ~0.9 across the palm (measured), so y is boosted
                                   # to give both stick axes comparable authority
@@ -676,6 +677,25 @@ PAD_BUMPER_ADAPT = 0.01   # per-frame share of the index-curl baseline that foll
                           # like PAD_TRIGGER_ADAPT: lab3 showed LB held on 50% of frames
                           # because the index rest learnt at startup stayed below the grip
                           # the hand settled into
+PINCH_TIPS = {"index": 8, "middle": 12, "ring": 16, "pinky": 20}
+PINCH_ENTER = {"index": 0.30, "middle": 0.40, "ring": 0.50, "pinky": 0.55}
+                          # thumb-tip to fingertip distance (hand sizes, 2D landmarks)
+                          # that can start a pinch per finger (lab4 medians: instructed
+                          # pinches measured 0.18 index / 0.32 middle / 0.43 ring /
+                          # 0.52 pinky vs 0.4-1.4 at rest - far fingers reach less far)
+PINCH_EXTEND = 15.0       # degrees: a pinch candidate finger must ALSO be extended this
+                          # much past its grip-rest curl (extend it out to meet the thumb),
+                          # unless the tips truly touch (PINCH_CONTACT) - stick pushes
+                          # move the thumb near curled fingertips without extending any
+                          # finger (lab4), and that must not fire buttons
+PINCH_CONTACT = 0.18      # hand sizes: true fingertip contact needs no extension
+PINCH_EXIT_ADD = 0.12     # hysteresis: a latched pinch releases past enter + this
+PINCH_DEBOUNCE = 2        # frames the same fingertip must stay closest before it fires:
+                          # in a grip all distances shrink together when the thumb presses
+                          # the curled fingers, so the CLOSEST fingertip (winner-take-all)
+                          # decides, and only once it stays closest briefly (lab4)
+PINCH_BUTTONS = {"right": {"index": "a", "middle": "b", "ring": "x", "pinky": "y"},
+                 "left": {"index": "down", "middle": "right", "ring": "left", "pinky": "up"}}
 PAD_TRIGGER_DEAD = 10.0   # degrees of extra middle bend before LT/RT starts to rise
 PAD_TRIGGER_ADAPT = 0.012  # per-frame share of the middle-curl baseline that follows the
                            # grip. The rest curl is learnt once, but a hand settles into a
@@ -752,11 +772,14 @@ class PadHand:
     * thumb on the stick cap -> that stick (deflection from the spot it landed on);
     * middle finger pressing into the grip (extra bend past rest) -> LT/RT, analogue;
     * index finger pressing harder (extra bend past PAD_BUMPER_BEND) -> LB/RB;
-    * lifting the thumb off the cap springs the stick back to centre; coming down
-      somewhere else (a small area near the stick, not where it lifted) presses the
-      face button on the right hand (up=Y, right=B, down=A, left=X) or the D-pad
-      direction on the left - the physical gesture the user described ("u lift ur
-      hands up from the sticks and press down on a specific small area");
+    * lifting the thumb off the cap springs the stick back to centre, and putting
+      it back down re-centres ("the stick resets after u lift finger up");
+    * pinching the thumb to a fingertip (extend that finger to meet the thumb,
+      hold) presses a face button on the right hand (index=A, middle=B, ring=X,
+      pinky=Y) or the D-pad direction on the left - lift-and-land was retired
+      after lab3 measured it cannot hold a button in air (the thumb settles back
+      to centre, no held signal), and pinch-in-grip finger identity comes from
+      which fingertip is CLOSEST (lab4), debounced;
     * open hand -> Start (right) / Back (left) via the fingers config's "open" entry.
     Ring and pinky do nothing (pinky-lift actions were hard to use - user verdict).
     Rest positions/curls are learnt from the first still frames; the stick centre then
@@ -766,9 +789,9 @@ class PadHand:
     def __init__(self, cfg: Config, fingers: dict[str, str], side: str = "right"):
         self.cfg, self.fingers, self.side = cfg, fingers, side
         self.pose = PoseTracker(cfg.thumb_out)
-        self.samples: list[tuple[float, float, float, float, float]] = []
+        self.samples: list[tuple[float, float, float, float, float, float, float]] = []
         self.seen = 0                           # frames seen while learning the rest
-        self.rest: tuple[float, float, float, float, float] | None = None  # thumb x,y, index curl, middle curl, thumb height
+        self.rest: tuple[float, float, float, float, float, float, float] | None = None  # thumb x,y, index/middle curl, thumb height, ring/pinky curl
         self.stick = (0.0, 0.0)
         self.trigger = 0.0
         self.buttons: set[str] = set()
@@ -778,7 +801,11 @@ class PadHand:
         self._lift_frames = 0                   # how long it has stayed up (a stick release
                                                 # is a 1-frame blip, a button reach is not)
         self._off_lift = (0.0, 0.0)             # offset where it left the cap (landing compares)
-        self._latched: str | None = None        # button landed on; held until it lifts again
+        self._pinch_finger: str | None = None   # fingertip the thumb is pinching (lab4)
+        self._pinch_count = 0                   # frames it has stayed the closest fingertip
+        self._since_recentre = 999              # frames since the stick centre last moved:
+                                                # spurious height-noise landings must not walk
+                                                # the centre (lab4: 14+ recentres in 85 s)
         self._off_s = (0.0, 0.0)                # smoothed thumb offset (jitter otherwise flicks
         self._dh_s = 0.0                        # the stick and fires presses - play18 live)
         self._trig_base = 0.0                   # extra middle-curl degrees learnt as grip
@@ -811,7 +838,8 @@ class PadHand:
         self._lifted = False
         self._lift_frames = 0
         self._off_lift = (0.0, 0.0)
-        self._latched = None
+        self._pinch_finger, self._pinch_count = None, 0
+        self._since_recentre = 999
         self._off_s = (0.0, 0.0)
         self._dh_s = 0.0
         self._trig_base = 0.0
@@ -834,7 +862,7 @@ class PadHand:
             self._lifted = False
             self._lift_frames = 0
             self._off_lift = (0.0, 0.0)
-            self._latched = None
+            self._pinch_finger, self._pinch_count = None, 0
             self._off_s = (0.0, 0.0)
             self._dh_s = 0.0
             self._bend_s = 0.0
@@ -843,6 +871,8 @@ class PadHand:
         tx, ty = _palm_frame(_pts)
         curl_i = self.pose.curls.get("index", 0.0)
         curl_m = self.pose.curls.get("middle", 0.0)
+        curl_r = self.pose.curls.get("ring", 0.0)
+        curl_p = self.pose.curls.get("pinky", 0.0)
         hgt = _palm_height(w)
         self.thumb_raw = (tx, ty)
         if self.rest is None:
@@ -854,22 +884,48 @@ class PadHand:
             # from the learnt rest).
             grip_pose = self.pose.pose != "open"
             if grip_pose and self.samples:      # only steady frames count as the rest: a rest
-                med = [median(s[i] for s in self.samples) for i in range(5)]
+                med = [median(s[i] for s in self.samples) for i in range(7)]
                 slacks = (PAD_REST_SLACK, PAD_REST_SLACK, PAD_CURL_SLACK, PAD_CURL_SLACK,
-                          PAD_HEIGHT_SLACK)
+                          PAD_HEIGHT_SLACK, PAD_CURL_SLACK, PAD_CURL_SLACK)
                 if any(abs(v - m) > sl for v, m, sl in
-                       zip((tx, ty, curl_i, curl_m, hgt), med, slacks)):
+                       zip((tx, ty, curl_i, curl_m, hgt, curl_r, curl_p), med, slacks)):
                     self.samples = []
             if grip_pose:
-                self.samples.append((tx, ty, curl_i, curl_m, hgt))
+                self.samples.append((tx, ty, curl_i, curl_m, hgt, curl_r, curl_p))
             if len(self.samples) < REST_FRAMES:
                 if self.seen < REST_GIVE_UP:
                     return
                 if not self.samples:            # never gripped yet: keep waiting, latch nothing
                     self.seen = 0
                     return
-            self.rest = tuple(median(s[i] for s in self.samples) for i in range(5))  # type: ignore[assignment]
-        c, (rx, ry, ri, rm, rh) = self.cfg, self.rest
+            self.rest = tuple(median(s[i] for s in self.samples) for i in range(7))  # type: ignore[assignment]
+        c, (rx, ry, ri, rm, rh, rr, rp) = self.cfg, self.rest
+        self._since_recentre += 1
+        # pinch: thumb tip to each fingertip in 2D image landmarks (the measure
+        # MediaPipe is reliable at). In a grip all distances shrink together when
+        # the thumb presses the curled fingers (lab4), so a candidate fingertip
+        # must also be EXTENDED past its grip curl (or truly touching): stick
+        # pushes bring the thumb near curled fingertips without extending any
+        # finger, and must not fire. Closest gated fingertip wins, debounced.
+        _size = max(math.dist(p[0][:2], p[9][:2]), math.dist(p[5][:2], p[17][:2])) or 1.0
+        dists = {f: math.dist(p[4][:2], p[i][:2]) / _size for f, i in PINCH_TIPS.items()}
+        rest_curls = {"index": ri, "middle": rm, "ring": rr, "pinky": rp}
+        cur_curls = {"index": curl_i, "middle": curl_m, "ring": curl_r, "pinky": curl_p}
+        gated = {f: d for f, d in dists.items()
+                 if d < PINCH_ENTER[f]
+                 and (rest_curls[f] - cur_curls[f] > PINCH_EXTEND or d < PINCH_CONTACT)}
+        best = min(gated, key=gated.get) if gated else None
+        if best is not None:
+            if best == self._pinch_finger:
+                self._pinch_count += 1
+            else:
+                self._pinch_finger, self._pinch_count = best, 1
+        elif (self._pinch_finger is not None and dists[self._pinch_finger]
+              > PINCH_ENTER[self._pinch_finger] + PINCH_EXIT_ADD):
+            self._pinch_finger, self._pinch_count = None, 0
+        pinch_button = (PINCH_BUTTONS[self.side][self._pinch_finger]
+                        if self._pinch_finger and self._pinch_count >= PINCH_DEBOUNCE else None)
+        pinch_near = min(dists.values()) < 0.35     # thumb at a fingertip, not a stick landing
         # unmirrored camera: thumb moving to the user's right = image left, and the
         # palm's index->pinky axis already points that way (see _orient above).
         # off: x+ = user's right, y+ = down (image), in hand sizes from the stick centre.
@@ -880,19 +936,24 @@ class PadHand:
         self._off_s = (self._off_s[0] + (off[0] - self._off_s[0]) * PAD_OFF_SMOOTH,
                        self._off_s[1] + (off[1] - self._off_s[1]) * PAD_OFF_SMOOTH)
         off_s = self._off_s
+        if pinch_button is not None:
+            # Thumb busy pinching: hold the smoothed offset at centre so the pinch
+            # spot cannot leak into the stick when the pinch releases.
+            self._off_s = off_s = (0.0, 0.0)
         self._dh_s += (hgt - rh - self._dh_s) * PAD_OFF_SMOOTH
         dh = self._dh_s
-        if not self._lifted:
+        if pinch_button is not None:
+            pass                     # thumb busy pinching: no lift tracking, no recentre -
+                                     # a fingertip is not a stick-cap landing spot
+        elif not self._lifted:
             if abs(dh) > PAD_LIFT_UP:
-                # Thumb left the cap: the real stick springs back and the thumb is
-                # now free to travel to a button (play18 live: "the stick resets
-                # after u lift finger up, ur hand is level or goes on a ball
-                # curve"). Take-off spot = the last frame with the thumb still
-                # down: the lift and the sideways travel are one ball-curve
-                # motion, so this frame's offset is already part-way there.
+                # Thumb left the cap: the real stick springs back (play18 live: "the
+                # stick resets after u lift finger up, ur hand is level or goes on a
+                # ball curve"). Take-off spot = the last frame with the thumb still
+                # down: the lift and the sideways travel are one ball-curve motion,
+                # so this frame's offset is already part-way there.
                 self._lifted, self._lift_frames = True, 1
                 self._off_lift = self._off_prev
-                self._latched = None
         else:
             self._lift_frames += 1
             if abs(dh) < PAD_LIFT_DOWN:
@@ -902,13 +963,11 @@ class PadHand:
 
                 def recentre() -> None:
                     # The physical spring return: this spot becomes the stick centre, so
-                    # posture drift never biases a direction (and the thumb coming back to
-                    # the stick can never press the button it was just on - "when u press a
-                    # button it doesnt go back to joystick" was this landing reading as a
-                    # new button direction). Height and grip curl are re-learnt too, so a
-                    # re-centre can never turn into a phantom lift or a held trigger.
+                    # posture drift never biases a direction. Height and grip curl are
+                    # re-learnt too, so a re-centre can never turn into a phantom lift
+                    # or a held trigger. Never called for a pinch landing (above).
                     nonlocal rx, ry, off_s
-                    self.rest = (tx, ty, curl_i, curl_m, hgt)
+                    self.rest = (tx, ty, curl_i, curl_m, hgt, curl_r, curl_p)
                     rx, ry = tx, ty
                     self._off_s = (0.0, 0.0)
                     self._off_lift = (0.0, 0.0)
@@ -916,22 +975,15 @@ class PadHand:
                     self._bend_s = 0.0
                     self._trig_base = 0.0
                     self._bump_base = 0.0
+                    self._since_recentre = 0
                     off_s = self._off_s
 
-                if self._lift_frames < PAD_LIFT_FRAMES:
-                    pass                     # 1-2 frame height noise: ignore completely
-                elif near_stick or moved < PAD_LAND_RESWAY:
-                    recentre()               # back on the cap, or on the same spot
-                elif (moved >= PAD_LAND_MOVE
-                      or abs(off_s[0]) + abs(off_s[1]) >= PAD_LAND_MOVE):
-                    # Came down away from the take-off spot (or, when the lift and the
-                    # travel were one ball-curve motion, already far from the stick
-                    # centre): that is a button, held until the thumb lifts again.
-                    self._latched = self._button_name(off_s)
-                else:
-                    recentre()               # beside the spot it lifted from
-        if self._latched is not None and math.hypot(*off_s) < PAD_LAND_STICK:
-            self._latched = None                 # slid back onto the cap: released
+                if self._lift_frames < PAD_LIFT_FRAMES or pinch_near:
+                    pass                     # height noise, or a fingertip: centre stays
+                elif near_stick and self._since_recentre >= PAD_RECENTRE_STICK_MIN:
+                    recentre()               # back on the cap: centre follows small drift
+                elif moved < PAD_LAND_RESWAY and self._since_recentre >= PAD_RECENTRE_MIN:
+                    recentre()               # deliberate push-and-release on the same spot
         if self._lifted and self._lift_frames >= PAD_LIFT_GIVE_UP:
             # No real button reach lasts this long: the height baseline has drifted
             # (wrist tilt), and holding the stick dead for the rest of the session is
@@ -939,12 +991,14 @@ class PadHand:
             # joystick"). Re-learnt from here, the stick comes back at once.
             self._lifted = False
             self._lift_frames = 0
-            self.rest = (self.rest[0], self.rest[1], self.rest[2], self.rest[3], hgt)
+            self.rest = (self.rest[0], self.rest[1], self.rest[2], self.rest[3], hgt,
+                         self.rest[5], self.rest[6])
             rh = hgt
             self._dh_s = 0.0
-        if self._latched is not None:
-            # Button held while the thumb stays on it (released by a lift, above).
-            self.buttons.add(self._latched)
+        if pinch_button is not None:
+            # Pinching a fingertip IS the face/D-pad button (lab4); the thumb is
+            # busy, so the stick reads 0 until the pinch releases.
+            self.buttons.add(pinch_button)
             self.stick = (0.0, 0.0)
         elif self._lifted and self._lift_frames >= PAD_LIFT_FRAMES:
             self.stick = (0.0, 0.0)              # confirmed lift: the spring is out
@@ -985,21 +1039,12 @@ class PadHand:
             self.buttons.add("lb" if self.side == "left" else "rb")
         if bend_i > 0:
             self._bump_base += bend_i * PAD_BUMPER_ADAPT
-        # open hand -> Start/Back (config "open" entry names the button)
-        if all(self.pose.state[1:]):
+        # open hand -> Start/Back (config "open" entry names the button). Suppressed
+        # while pinching: extending a finger to meet the thumb can read as "open".
+        if pinch_button is None and all(self.pose.state[1:]):
             self.buttons.add(self.fingers.get(
                 "open", "back" if self.side == "left" else "start"))
             self.trigger = 0.0
-
-    def _button_name(self, off: tuple[float, float]) -> str:
-        """Landing offset -> button by its dominant direction from the stick centre:
-        face buttons on the right hand (up=Y, right=B, down=A, left=X - the physical
-        A/B/X/Y positions), D-pad directions on the left."""
-        if abs(off[0]) >= abs(off[1]):
-            return ("right" if off[0] > 0 else "left") if self.side == "left" \
-                else ("b" if off[0] > 0 else "x")
-        return ("down" if off[1] > 0 else "up") if self.side == "left" \
-            else ("a" if off[1] > 0 else "y")
 
 
 def assign_players(obs: AirObservation, n: int) -> list[tuple]:
@@ -1096,7 +1141,8 @@ class GamepadControl:
                for n, h in (("left", l), ("right", r)) if h.rest is None]
 
         def th(h: PadHand) -> str:               # raw thumb: shows whether it is seen moving
-            return "-" if h.thumb_raw is None else f"{h.thumb_raw[0]:+.2f},{h.thumb_raw[1]:+.2f}"
+            base = "-" if h.thumb_raw is None else f"{h.thumb_raw[0]:+.2f},{h.thumb_raw[1]:+.2f}"
+            return base + (f" pinch:{h._pinch_finger[0]}" if h._pinch_finger else "")
 
         lines = [f"mode: gamepad   L ({s.lx:+.2f},{s.ly:+.2f}) thumb {th(self.left)}   "
                  f"R ({s.rx:+.2f},{s.ry:+.2f}) thumb {th(self.right)}   "

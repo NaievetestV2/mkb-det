@@ -62,14 +62,14 @@ STICK_PROMPTS = {                # guided stick marks -> what pad_eval expects t
 # fingertip and holding the pinch. Finger assignment mirrors the pad (index pinch is the
 # easiest, pinky the hardest - the least-used buttons get the hardest fingers).
 PINCH_INSTRUCT = {
-    "a": "PINCH right thumb to INDEX fingertip - hold",
-    "b": "PINCH right thumb to MIDDLE fingertip - hold",
-    "x": "PINCH right thumb to RING fingertip - hold",
-    "y": "PINCH right thumb to PINKY fingertip - hold",
-    "down": "PINCH left thumb to INDEX fingertip - hold",
-    "right": "PINCH left thumb to MIDDLE fingertip - hold",
-    "left": "PINCH left thumb to RING fingertip - hold",
-    "up": "PINCH left thumb to PINKY fingertip - hold",
+    "a": "extend INDEX finger out to touch your right thumb - hold",
+    "b": "extend MIDDLE finger out to touch your right thumb - hold",
+    "x": "extend RING finger out to touch your right thumb - hold",
+    "y": "extend PINKY finger out to touch your right thumb - hold",
+    "down": "extend INDEX finger out to touch your left thumb - hold",
+    "right": "extend MIDDLE finger out to touch your left thumb - hold",
+    "left": "extend RING finger out to touch your left thumb - hold",
+    "up": "extend PINKY finger out to touch your left thumb - hold",
 }
 
 

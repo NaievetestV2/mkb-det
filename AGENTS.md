@@ -763,9 +763,24 @@ that loop first, because guessing the press mapping again is exactly what has fa
   right rest 132 deg, fine) - the bumper now has the trigger's drift baseline
   (`_bump_base`, unconditional slow adapt: stuck bend 20-50 deg overlaps a deliberate
   press, duration separates them; a >10 s deliberate hold self-releases). Replay: LB
-  50.5% -> 16.3%. Next: lab4 guided PINCH take (`record_labels --pinch`: thumb to
-  index/middle/ring/pinky fingertip per button, held) - pinch is holdable, has a tactile
-  endpoint, and is the measure MediaPipe is best at.
+  50.5% -> 16.3%.
+- **lab4 (guided pinch, thumb-to-curled-fingertip style): pinch contact is strong,
+  finger identity is mushy - and a low-quality take must not flip stick signs.** Hands in
+  frame only 54%/59% (segments 0-26% for a/up/stick_l_down), pinch medians during prompts
+  0.18-0.52 across ALL fingers (thumb pressing curled fingers shrinks every distance;
+  during the middle pinch, index was closest at 0.18). Guided stick re-measured 38%/16% -
+  but recounting rest changes showed the centre moved only 3x (the other 11-16 changes are
+  height-baseline give-up relearns, by design), so this is take quality (present 19-57% in
+  stick segments, inconsistent pushes), NOT a reversal: lab3's clean segments (90-100%
+  presence, 90%/90%) remain the stick evidence. `guided_stick_report` now only counts
+  seen-hand frames and says so. Buttons implemented as pinch v2 anyway, because contact is
+  the strongest held signal found: candidate fingertip must be EXTENDED past its grip curl
+  (`PINCH_EXTEND`, needs ring/pinky rest curls - rest tuple is now 7 fields) or truly
+  touching (`PINCH_CONTACT`); closest gated fingertip wins, debounced; lift-and-land latch
+  removed (lab3), pinch landings never recentre, recentres rate-limited
+  (`PAD_RECENTRE_MIN`/`_STICK_MIN`). Synth `grip()` thumb moved to the measured real-grip
+  distance (~0.69 hand sizes from the folded index tip) so stick pushes don't false-fire.
+  lab5 (extend-to-meet-thumb instruction, hands centre-frame) tunes the thresholds.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
@@ -861,8 +876,8 @@ EaglercraftX/mcraft.fun and virtual gamepad on Windows; AVX-less CPU speed; user
 tuning + Thai default templates; future items from report §5.5 (GUI settings page, auto-calibrate,
 face-mode drag/scroll, word prediction).
 
-Waiting on the user: one GUIDED PINCH take (`tools/record_labels.py PREFIX --pinch`, empty-hand
-imaginary grip in frame CENTER - wrists mid-frame, not the bottom edge - following the pinch
-prompts, ~2 min) so `tools/pad_eval.py --emit` can measure pinch separability per button and
-confirm the left stick on in-frame landmarks. lab3 proved lift-and-land cannot hold a button;
-do not retry it or the hold-a-real-pad-up protocol (lab2 occlusion).
+Waiting on the user: one GUIDED PINCH take, extend-style (`tools/record_labels.py PREFIX
+--pinch`: EXTEND the named finger out to touch the thumb and hold, hands in frame CENTER,
+both-hands counter near 100%) to tune pinch thresholds and re-measure the left stick.
+lab4's thumb-to-curled-fingertip style doesn't separate fingers; lab3 remains the stick
+evidence (right 90%/90%) - do not flip signs on lab4.

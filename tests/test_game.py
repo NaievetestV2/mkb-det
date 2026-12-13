@@ -891,6 +891,10 @@ def grip(thumb=(0.0, 0.0), index="bent", middle=False, ring=False, pinky=False,
     (+0.51 hand sizes). The camera never mirrors, so the left hand keeps the
     unmirrored shape. Tests that check a direction use the side they mean."""
     pts = synth.hand(index=index == "straight", middle=middle, ring=ring, pinky=pinky)
+    # synth's default thumb sits 0.48 hand sizes from the folded index tip; measured
+    # on lab4 the real grip rests at ~0.6 (and stick pushes stay >=0.37 away) - the
+    # synth thumb would false-fire pinches on stick pushes.
+    pts[4] = (pts[4][0] - 18, pts[4][1] + 14)
     if side == "right":
         pts = [(2 * pts[0][0] - x, y) for x, y in pts]
     size = max(math.dist(pts[0], pts[9]), math.dist(pts[5], pts[17]))
@@ -1089,28 +1093,46 @@ def test_a_deliberate_squeeze_is_not_eaten_by_the_trigger_drift():
     assert h.trigger == pytest.approx(1.0)
 
 
-def test_thumb_lift_then_land_elsewhere_presses_a_button():
-    """The physical gesture the user described: lift the thumb off the stick cap,
-    move it to a small area near the stick, press down there. Landing somewhere
-    else than where it lifted = that button (held until it lifts again); coming
-    down on the stick itself = just the spring return, no button."""
+def pinched(tip, **kw):
+    """The grip with the thumb tip put on the given fingertip (a pinch)."""
+    pts = grip(**kw)
+    pts[4] = pts[tip]
+    return pts
+
+
+def test_pinch_needs_extension_or_true_contact():
+    """lab4: a thumb merely NEAR a curled fingertip (every stick push toward the
+    fingers looks like that) must not fire - the fingertip has to be extended out
+    to meet the thumb, or the tips must truly touch."""
     d = pad().frame(left=grip(), right=grip(), n=10)
-    d.up(right=grip(), n=4)                                         # lift straight off the cap
-    d.up(right=grip(thumb=(0.25, 0)), n=4)                          # travel to the B spot in the air
-    assert last_state(d).buttons == set() and last_state(d).rx == 0.0   # in the air: no stick, no press
-    d.frame(right=grip(thumb=(0.25, 0)), n=3)                       # press down there: B
-    s = last_state(d)
-    assert "b" in s.buttons and s.rx == 0.0
-    d.up(right=grip(thumb=(0.25, 0)), n=4)                          # lift again: release
-    assert "b" not in last_state(d).buttons
-    d.frame(left=grip(), right=grip(), n=3)
-    d.up(left=grip(), n=4)                                          # left thumb lifts...
-    d.up(left=grip(thumb=(0, -0.25)), n=4)                          # ...travels up and...
-    d.frame(left=grip(thumb=(0, -0.25)), n=3)                       # ...lands: D-pad up
+    near = grip()                                       # thumb 0.25 hand sizes from the
+    size = max(math.dist(near[0], near[9]), math.dist(near[5], near[17]))
+    near[4] = (near[8][0] + 0.25 * size, near[8][1])    # bent index tip, thumb near it
+    d.frame(right=near, n=4)
+    assert "a" not in last_state(d).buttons             # near + curled: no press
+    ext = grip(index="straight")                        # index extended toward the thumb...
+    ext[4] = (ext[8][0] + 0.25 * size, ext[8][1])       # ...thumb the same 0.25 away
+    d.frame(right=ext, n=4)
+    assert "a" in last_state(d).buttons                 # extended: press fires
+
+
+def test_pinching_a_fingertip_presses_its_button():
+    """Face/D-pad buttons are pinches now (lab3/lab4): lift-and-land cannot hold
+    a button in air (the thumb settles back to centre), while a pinch is holdable
+    and its fingertip is the closest one to the thumb. Index=A, middle=B, ring=X,
+    pinky=Y on the right; mirrored on the left (index=down ... pinky=up)."""
+    d = pad().frame(left=grip(), right=grip(), n=10)
+    for tip, btn in ((8, "a"), (12, "b"), (16, "x"), (20, "y")):
+        d.frame(right=pinched(tip), n=4)
+        s = last_state(d)
+        assert btn in s.buttons and s.rx == 0.0          # thumb busy: stick reads 0
+        d.frame(right=grip(), n=3)                        # release: thumb back on the cap
+        assert btn not in last_state(d).buttons
+    d.frame(left=pinched(8, side="left"), n=4)
+    assert "down" in last_state(d).buttons
+    d.frame(left=grip(side="left"), n=3)
+    d.frame(left=pinched(20, side="left"), n=4)
     assert "up" in last_state(d).buttons
-    d.up(left=grip(thumb=(0, -0.25)), n=4)
-    d.frame(left=grip(), n=3)                                       # back on the stick: centre follows
-    assert last_state(d).buttons == set()
 
 
 def test_landing_where_it_lifted_is_not_a_button():
@@ -1124,24 +1146,21 @@ def test_landing_where_it_lifted_is_not_a_button():
     assert (last_state(d).rx, last_state(d).ry) == (0.0, 0.0)       # and that spot is the new centre
 
 
-def test_returning_to_the_stick_after_a_button_never_presses_one():
-    """play20 live: "when u press a button it doesnt go back to joystick". Lifting
-    off a pressed button and putting the thumb back on the stick used to look like a
-    landing >=PAD_LAND_MOVE from the take-off spot (the button spot), so it pressed
-    the button pointing at the stick and the stick stayed dead. Coming from a button
-    must always be a spring return."""
+def test_returning_to_the_stick_after_a_pinch_never_presses_one():
+    """play20 live: "when u press a button it doesnt go back to joystick". Two
+    related hazards, both lab-measured: (1) the thumb coming back from a button
+    must read as the stick again, never as another press; (2) a pinch landing
+    must NOT recentre the stick onto the fingertip spot - lab4 logged 14 such
+    recentres and the stick agreement collapsed to chance. The centre the user
+    had before the pinch is the centre after it."""
     d = pad().frame(left=grip(), right=grip(), n=10)
-    d.up(right=grip(), n=4)                                   # lift off the cap
-    d.up(right=grip(thumb=(0.28, 0)), n=4)                    # travel to the B spot
-    d.frame(right=grip(thumb=(0.28, 0)), n=3)                 # press down there: B held
+    d.frame(right=pinched(12), n=4)                             # pinch middle: B held
     assert "b" in last_state(d).buttons
-    d.up(right=grip(thumb=(0.28, 0)), n=4)                    # lift off the button
-    assert last_state(d).buttons == set()
-    d.frame(right=grip(), n=5)                                # and back onto the stick
+    d.frame(right=grip(), n=4)                                  # thumb back on the cap
     s = last_state(d)
-    assert s.buttons == set()                                 # no button: spring return
-    assert (s.rx, s.ry) == (0.0, 0.0)                         # stick centred again
-    d.frame(right=grip(thumb=(0.30, 0)), n=5)                 # and the stick still works
+    assert s.buttons == set()                                   # no button: spring return
+    assert (s.rx, s.ry) == (0.0, 0.0)                           # stick centred again
+    d.frame(right=grip(thumb=(0.30, 0)), n=5)                   # centre unmoved by the pinch
     assert last_state(d).rx > 0.5
 
 
@@ -1513,14 +1532,9 @@ def test_pipeline_gamepad_pause_centres_pad():
     frame = np.zeros((480, 640, 3), np.uint8)
     for i in range(15):
         pipe.process(frame, i * DT)
-    obs.hands["right"] = grip(thumb=(0, 0.30))          # thumb moves to the A spot...
-    w = [list(p) for p in to3d(obs.hands["right"])]
-    w[4][2] += 0.03                                     # ...having lifted off the cap
-    obs.world["right"] = [tuple(p) for p in w]
-    for i in range(15, 19):
-        pipe.process(frame, i * DT)
-    obs.world["right"] = to3d(obs.hands["right"])       # pressed down: face button A
-    for i in range(19, 22):
+    obs.hands["right"] = pinched(8)                       # pinch thumb to index tip: button A
+    obs.world["right"] = to3d(obs.hands["right"])
+    for i in range(15, 22):
         pipe.process(frame, i * DT)
     assert g.states[-1].buttons == {"a"}
     pipe.set_paused(True)
