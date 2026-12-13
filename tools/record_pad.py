@@ -18,6 +18,12 @@ import time
 from pathlib import Path
 
 
+def _abs_codes(caps) -> set:
+    """ABS codes from a capabilities dict (evdev 2.x gives (code, AbsInfo) tuples)."""
+    from evdev import ecodes
+    return {c[0] if isinstance(c, tuple) else c for c in caps.get(ecodes.EV_ABS, [])}
+
+
 def find_pad(prefer: str | None = None):
     from evdev import InputDevice, ecodes, list_devices
     cands = []
@@ -27,8 +33,8 @@ def find_pad(prefer: str | None = None):
         except Exception:
             continue
         caps = d.capabilities()
-        if ecodes.EV_ABS in caps and ecodes.ABS_X in caps[ecodes.EV_ABS] \
-                and ecodes.EV_KEY in caps and ecodes.BTN_SOUTH in caps[ecodes.EV_KEY]:
+        if ecodes.ABS_X in _abs_codes(caps) \
+                and ecodes.BTN_SOUTH in caps.get(ecodes.EV_KEY, []):
             cands.append(d)
     if prefer:
         for d in cands:
@@ -58,7 +64,8 @@ def main() -> int:
             try:
                 d = InputDevice(path)
                 caps = d.capabilities()
-                gamepadish = ecodes.EV_ABS in caps and ecodes.BTN_SOUTH in caps.get(ecodes.EV_KEY, [])
+                gamepadish = ecodes.ABS_X in _abs_codes(caps) \
+                    and ecodes.BTN_SOUTH in caps.get(ecodes.EV_KEY, [])
                 print(f"{path}  {d.name}  {'GAMEPAD' if gamepadish else ''}")
             except Exception:
                 pass
