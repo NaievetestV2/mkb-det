@@ -944,21 +944,21 @@ def test_middle_press_is_trigger_and_index_press_is_bumper():
 
 
 def test_thumb_lift_and_press_is_face_and_dpad_buttons():
-    """Reach-then-retract = button press (positional zones failed live play18:
-    natural grip drift sat in the zone ~99% of frames and froze the stick).
-    Right thumb reaches right past full stick travel then retracts -> B (stick
-    reads 0 while pressing); thumb back at centre releases it. Left same ->
-    D-pad. Open hand still gives Start."""
+    """Reach-then-retract = button press, classified by reach-peak position
+    relative to the button cluster centre forward of the stick (physical-pad
+    geometry): right thumb reaches to the B spot (forward+right of stick) then
+    retracts -> B, not Y (thumbs arc upward en route - play18 live). Left same
+    -> D-pad. Open hand still gives Start."""
     d = pad().frame(left=grip(), right=grip(), n=10)
-    d.frame(right=grip(thumb=(0.25, 0)), n=8)                       # reach out: stick saturated, no press yet
+    d.frame(right=grip(thumb=(0.16, -0.20)), n=8)                   # reach to the B spot: no press yet
     assert "b" not in last_state(d).buttons
-    d.frame(right=grip(thumb=(0.12, 0)), n=2)                       # retract = press down: B
+    d.frame(right=grip(thumb=(0.10, -0.12)), n=2)                   # retract = press down: B
     s = last_state(d)
     assert "b" in s.buttons and s.rx == 0.0
     d.frame(right=grip(thumb=(0.05, 0)), n=2)                       # back on the stick: released
     assert "b" not in last_state(d).buttons
-    d.frame(left=grip(thumb=(-0.20, -0.30)), right=grip(), n=8)     # left thumb reaches up-left...
-    d.frame(left=grip(thumb=(-0.10, -0.16)), n=2)                   # ...retracts: D-pad up
+    d.frame(left=grip(thumb=(-0.06, -0.30)), right=grip(), n=8)     # left thumb reaches to D-pad up spot...
+    d.frame(left=grip(thumb=(-0.04, -0.18)), n=2)                   # ...retracts: D-pad up
     s = last_state(d)
     assert "up" in s.buttons and "b" not in s.buttons
     d.frame(left=grip(), right=grip(middle=True, ring=True, pinky=True, index="straight"), n=5)

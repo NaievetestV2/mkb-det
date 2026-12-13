@@ -573,6 +573,13 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   recording attempt (pad presented to camera, rest learnt mid-raise, mostly
   setup/idle) was not usable for a palm-frame remodel — that derivation needs
   a play-grip labeled take; deferred.
+- **Press classification by cluster-relative peak (play18 follow-up):** trigger-
+  moment classification changed nothing live (thumb still mid-arc, Y-biased).
+  Buttons now classify by the reach-peak vector relative to a cluster centre
+  forward of the stick rest (right (+0.06,-0.20), left (-0.06,-0.20) hand sizes —
+  physical pad geometry: A/D-pad-down nearest the stick, Y/D-pad-up farthest),
+  latched until thumb returns to centre; reach eased 0.24→0.14, retract 0.10→0.07
+  (velocity gate + smoothing keep wobble presses out).
 - **Physical-pad labeled recording (user idea):** replaying the first attempt
   (pad presented to the camera, unlabeled order) was chaotic — rest learnt
   mid-raise. The reliable version: user holds a real DualShock-style pad in

@@ -640,8 +640,14 @@ PAD_BUMPER_BEND = 12.0    # degrees of extra index bend (pressing the index into
                           # past its rest curl that counts as LB/RB, like a DualSense bumper
                           # (was 25: a gripped index is already curled - play18 "RB not pressing")
 PAD_TRIGGER_DEAD = 10.0   # degrees of extra middle bend before LT/RT starts to rise
-PAD_PRESS_REACH = 0.20    # hand sizes the thumb must reach (2x full stick travel) before a
-PAD_PRESS_RETRACT = 0.10  # retract of that much counts as pressing a face/D-pad button.
+PAD_PRESS_REACH = 0.14    # hand sizes the thumb must reach (past full stick travel) before a
+PAD_PRESS_RETRACT = 0.07  # retract of that much counts as pressing a face/D-pad button.
+# Face/D-pad cluster centres in thumb-offset space (x=user-right+, y=down+,
+# hand sizes from stick rest), forward of the stick like the physical pad:
+# the near button (A / D-pad down) sits just past full stick travel, the far
+# button (Y / D-pad up) at the reach limit. Presses classify by the reach-peak
+# vector relative to the cluster centre, not the stick centre - thumbs arc
+# upward en route, which biased everything to Y (play18 live).
                           # (0.20/0.07 let natural wobble re-trigger presses constantly -
                           # play18 one-player recording: buttons fired ~80% of frames.)
 PAD_BUTTON_OFFSET = 0.10  # hand sizes from stick centre before a quadrant counts as a button.
@@ -771,10 +777,10 @@ class PadHand:
                        and self._prev_mag_s - mag_s > 0.02)   # actually retracting, not wobbling
         self._prev_mag_s = mag_s
         if trigger_now and self._latched is None:
-            # Classify by where the thumb IS at the trigger moment (on the button),
-            # not the reach peak: thumbs arc upward on the way to the cluster, so
-            # peak direction biased everything to Y (play18 live).
-            self._latched = self._button_name(off_s)
+            # Classify by reach-peak position relative to the button cluster
+            # centre (see _button_name): aiming at B lands in B's sector even
+            # though the thumb arcs upward on the way there.
+            self._latched = self._button_name(self._reach_vec)
         if self._latched is not None and mag_s >= 0.08:   # held until the thumb returns to centre
             self.buttons.add(self._latched)
         else:
@@ -805,13 +811,15 @@ class PadHand:
             self.trigger = 0.0
 
     def _button_name(self, off: tuple[float, float]) -> str:
-        """Quadrant -> button: face buttons (right hand) or D-pad (left hand),
-        by the dominant axis of the offset the thumb reached with."""
-        if abs(off[0]) >= abs(off[1]):
-            return ("right" if off[0] > 0 else "left") if self.side == "left" \
-                else ("b" if off[0] > 0 else "x")
-        return ("down" if off[1] > 0 else "up") if self.side == "left" \
-            else ("a" if off[1] > 0 else "y")
+        """Reach-peak offset -> button, classified relative to the cluster centre
+        forward of the stick (face buttons right hand, D-pad left hand)."""
+        cx, cy = (0.06, -0.20) if self.side == "right" else (-0.06, -0.20)
+        dx, dy = off[0] - cx, off[1] - cy
+        if abs(dx) >= abs(dy):
+            return ("right" if dx > 0 else "left") if self.side == "left" \
+                else ("b" if dx > 0 else "x")
+        return ("down" if dy > 0 else "up") if self.side == "left" \
+            else ("a" if dy > 0 else "y")
 
 
 def assign_players(obs: AirObservation, n: int) -> list[tuple]:
