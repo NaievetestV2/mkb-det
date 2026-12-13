@@ -640,8 +640,10 @@ PAD_BUMPER_BEND = 12.0    # degrees of extra index bend (pressing the index into
                           # past its rest curl that counts as LB/RB, like a DualSense bumper
                           # (was 25: a gripped index is already curled - play18 "RB not pressing")
 PAD_TRIGGER_DEAD = 10.0   # degrees of extra middle bend before LT/RT starts to rise
-PAD_PRESS_REACH = 0.20    # hand sizes the thumb must reach (2x full stick travel) before a
-PAD_PRESS_RETRACT = 0.07  # retract of that much counts as pressing a face/D-pad button.
+PAD_PRESS_REACH = 0.24    # hand sizes the thumb must reach (2x full stick travel) before a
+PAD_PRESS_RETRACT = 0.10  # retract of that much counts as pressing a face/D-pad button.
+                          # (0.20/0.07 let natural wobble re-trigger presses constantly -
+                          # play18 one-player recording: buttons fired ~80% of frames.)
 PAD_BUTTON_OFFSET = 0.10  # hand sizes from stick centre before a quadrant counts as a button.
                           # (Positional zones were tried play18 and failed live: natural grip
                           # drift puts the thumb past a 0.16 zone ~99% of frames, freezing
@@ -673,12 +675,16 @@ class PadHand:
         self.buttons: set[str] = set()
         self.thumb_raw: tuple[float, float] | None = None     # thumb vs index knuckle, no rest yet
         self._reach = 0.0                       # furthest thumb offset this excursion
+        self._reach_vec = (0.0, 0.0)            # offset direction at that furthest reach
+        self._latched: str | None = None        # button latched at press time (no mid-press flicker)
         self._prev_thumb: tuple[float, float] | None = None   # last frame's thumb (steadiness)
 
     def recalibrate(self) -> None:
         self.samples, self.seen, self.rest = [], 0, None
         self.thumb_raw = None
         self._reach = 0.0
+        self._reach_vec = (0.0, 0.0)
+        self._latched = None
         self._prev_thumb = None
 
     @staticmethod
@@ -693,6 +699,8 @@ class PadHand:
         if not p:
             self.thumb_raw = None
             self._reach = 0.0
+            self._reach_vec = (0.0, 0.0)
+            self._latched = None
             self._prev_thumb = None
             return
         tx, ty = self.thumb(p)
@@ -730,33 +738,36 @@ class PadHand:
         # off: x+ = user's right, y+ = down (image), in hand sizes from the stick centre.
         off = (-(tx - rx), ty - ry)
         mag = math.hypot(*off)
-        if mag < c.stick_range:
-            # Thumb is in the stick neighbourhood: let the centre creep toward
-            # where the grip keeps returning to. A startup rest caught with a
-            # relaxed/biased thumb otherwise parks the stick off-centre and
-            # eats travel in one direction (measured play18: median offset
-            # ~0.9 hand sizes from the learnt rest). Deliberate pushes beyond
-            # the range never adapt, so held deflections keep their meaning.
+        if mag < c.stick_deadzone * 2:
+            # Thumb is essentially at centre: let the centre creep toward where
+            # the grip keeps returning to. Gated to ~deadzone scale only - wider
+            # gates eat small deliberate pushes (stick-up's 2D excursion is
+            # small; play18 live: up didn't work, absorbed within ~2 s).
             rx += (tx - rx) * 0.01
             ry += (ty - ry) * 0.01
             self.rest = (rx, ry, ri, rm)
             off = (-(tx - rx), ty - ry)
             mag = math.hypot(*off)
-        self._reach = max(self._reach, mag) if mag >= self._reach else self._reach
+        if mag >= self._reach:
+            self._reach, self._reach_vec = mag, off
         if mag < 0.08:
-            self._reach = 0.0                   # thumb back on the stick: reach resets
+            self._reach = 0.0                   # thumb back on the stick: reach/latch reset
+            self._reach_vec = (0.0, 0.0)
+            self._latched = None
         pressing = (mag > PAD_BUTTON_OFFSET and self._reach >= PAD_PRESS_REACH
                     and self._reach - mag > PAD_PRESS_RETRACT)
         if pressing:
-            self._press_button(off)
+            if self._latched is None:           # direction at furthest reach, held all press
+                self._latched = self._button_name(self._reach_vec)
+            self.buttons.add(self._latched)
         else:
             if thumb_speed < 0.01 and mag >= c.stick_range:
                 # Slow re-centring: a thumb held steady off-centre becomes the
-                # centre over ~250 frames (startup rest can be biased vs play
+                # centre over ~400 frames (startup rest can be biased vs play
                 # posture by ~1 hand size - play18 recording). Deliberate moving
-                # pushes never adapt; held pushes decay only ~12% over 3 s.
-                rx += (tx - rx) * 0.004
-                ry += (ty - ry) * 0.004
+                # pushes never adapt; held pushes decay ~20% over 3 s at 30 fps.
+                rx += (tx - rx) * 0.0025
+                ry += (ty - ry) * 0.0025
                 self.rest = (rx, ry, ri, rm)
                 off = (-(tx - rx), ty - ry)
             self.stick = stick_vector(off, c.stick_deadzone, c.stick_range)
@@ -773,16 +784,14 @@ class PadHand:
                 "open", "back" if self.side == "left" else "start"))
             self.trigger = 0.0
 
-    def _press_button(self, off: tuple[float, float]) -> None:
-        """Thumb pressed down in a quadrant: face buttons (right hand, PlayStation layout)
-        or D-pad directions (left hand), by the dominant axis of the offset."""
+    def _button_name(self, off: tuple[float, float]) -> str:
+        """Quadrant -> button: face buttons (right hand) or D-pad (left hand),
+        by the dominant axis of the offset the thumb reached with."""
         if abs(off[0]) >= abs(off[1]):
-            name = ("right" if off[0] > 0 else "left") if self.side == "left" \
+            return ("right" if off[0] > 0 else "left") if self.side == "left" \
                 else ("b" if off[0] > 0 else "x")
-        else:
-            name = ("down" if off[1] > 0 else "up") if self.side == "left" \
-                else ("a" if off[1] > 0 else "y")
-        self.buttons.add(name)
+        return ("down" if off[1] > 0 else "up") if self.side == "left" \
+            else ("a" if off[1] > 0 else "y")
 
 
 def assign_players(obs: AirObservation, n: int) -> list[tuple]:

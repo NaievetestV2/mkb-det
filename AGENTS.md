@@ -554,6 +554,16 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   settle point becomes the centre within ~a minute of play. Tests:
   `test_rest_is_learnt_from_grip_pose_not_presenting_hands`,
   `test_steady_thumb_recentres_a_biased_rest`.
+- **Stick-up eaten + press flicker (play18 follow-up):** one-player recording
+  replay showed up-excursions exist (off.y p5 ≈ −0.5) but face/D-pad buttons fired
+  ~80% of frames: reach stayed pegged (thumb rarely returns under 0.08 to reset
+  it), so inward wobbles kept re-triggering presses, and the dominant-axis button
+  flickered during retracts ("mixing up X/Y/A/B/arrows"); meanwhile the fast
+  near-centre adaptation (gate < stick_range) absorbed small up-pushes within
+  ~2 s ("only down works"). Fixes: fast adapt gate narrowed to <2× deadzone,
+  slow adapt 0.004→0.0025, press reach/retract 0.20/0.07→0.24/0.10, and the
+  pressed button is latched from the reach-peak direction until the thumb
+  returns to centre.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

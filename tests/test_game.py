@@ -911,7 +911,7 @@ def test_steady_thumb_recentres_a_biased_rest():
     stick directions stop being eaten on one side (play18 recording: median
     thumb offset ~0.9 hand sizes from the startup rest)."""
     d = pad().frame(left=grip(), right=grip(), n=10)      # rest learnt centred
-    d.frame(left=grip(thumb=(0.30, 0.30)), n=600)        # thumb habitually down-right of it
+    d.frame(left=grip(thumb=(0.30, 0.30)), n=1200)       # thumb habitually down-right of it
     s = last_state(d)
     assert abs(s.lx) < 0.5 and abs(s.ly) < 0.5           # centre crept to the habit
 
@@ -952,7 +952,7 @@ def test_thumb_lift_and_press_is_face_and_dpad_buttons():
     d = pad().frame(left=grip(), right=grip(), n=10)
     d.frame(right=grip(thumb=(0.25, 0)), n=2)                       # reach out: stick saturated, no press yet
     assert "b" not in last_state(d).buttons
-    d.frame(right=grip(thumb=(0.15, 0)), n=2)                       # retract = press down: B
+    d.frame(right=grip(thumb=(0.12, 0)), n=2)                       # retract = press down: B
     s = last_state(d)
     assert "b" in s.buttons and s.rx == 0.0
     d.frame(right=grip(thumb=(0.05, 0)), n=2)                       # back on the stick: released
