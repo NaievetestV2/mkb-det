@@ -76,12 +76,14 @@ PAD_LIFT_GIVE_UP = 12             # a lift lasting longer than this (~1.2 s at 1
                                   # rest height is re-learnt from here and the stick comes
                                   # back, instead of leaving it dead ("doesnt go back to
                                   # joystick")
-PAD_LAND_MOVE = 0.14              # landing this far from the take-off spot = a button (the
-                                  # thumb moved to a different small area); closer = the stick
-                                  # simply sprang back and this spot becomes the new centre.
+PAD_LAND_MOVE = 0.14              # landing this far from the take-off spot (or already this
+                                  # far from the stick centre) = a button (the thumb moved to
+                                  # a different small area); closer = the stick simply sprang
+                                  # back and this spot becomes the new centre.
 PAD_LAND_RESWAY = 0.08            # a landing within this of the take-off spot is the same
-                                  # spot (spring return). 0.08-0.14 is neither: the centre is
-                                  # left alone, which can only ever be harmless.
+                                  # spot even if that spot is pushed out: spring return, not
+                                  # a press (a stick released at full tilt must not press the
+                                  # button that direction).
 PAD_LAND_STICK = 0.10             # inside this of the centre the thumb is back on the stick
                                   # (a latched button releases here, without lifting)
 PAD_STICK_Y_GAIN = 1.5            # the palm's wrist->finger axis travels ~0.35 hand sizes
@@ -671,6 +673,18 @@ PAD_BUMPER_BEND = 12.0    # degrees of extra index bend (pressing the index into
                           # past its rest curl that counts as LB/RB, like a DualSense bumper
                           # (was 25: a gripped index is already curled - play18 "RB not pressing")
 PAD_TRIGGER_DEAD = 10.0   # degrees of extra middle bend before LT/RT starts to rise
+PAD_TRIGGER_ADAPT = 0.012  # per-frame share of the middle-curl baseline that follows the
+                           # grip. The rest curl is learnt once, but a hand settles into a
+                           # tighter grip over a session, and every extra degree then reads
+                           # as a held trigger (play21 live: "lt keeps getting held
+                           # sometimes"). ~8 s time constant at the 10 fps the app runs.
+PAD_TRIGGER_ADAPT_FAST = 0.04  # faster while the trigger barely reads: a small offset is
+                               # drift (a real squeeze passes through it in a frame or two)
+PAD_TRIGGER_SMALL = 0.30   # "barely reads" boundary for the fast adaptation
+PAD_TRIGGER_GUARD = 0.60   # the baseline only adapts while the trigger reads below this, so
+                           # a deliberate squeeze stays a squeeze
+PAD_TRIGGER_SMOOTH = 0.40  # share of a new bend reading that reaches the trigger: curl
+                           # jitter of a few degrees must not flick LT on and off
 
 
 def _palm_height(w) -> float:
@@ -763,6 +777,9 @@ class PadHand:
         self._latched: str | None = None        # button landed on; held until it lifts again
         self._off_s = (0.0, 0.0)                # smoothed thumb offset (jitter otherwise flicks
         self._dh_s = 0.0                        # the stick and fires presses - play18 live)
+        self._trig_base = 0.0                   # extra middle-curl degrees learnt as grip
+                                                # drift (see PAD_TRIGGER_ADAPT)
+        self._bend_s = 0.0                      # smoothed middle bend driving the trigger
 
     @property
     def _orient(self) -> float:
@@ -791,6 +808,8 @@ class PadHand:
         self._latched = None
         self._off_s = (0.0, 0.0)
         self._dh_s = 0.0
+        self._trig_base = 0.0
+        self._bend_s = 0.0
 
     @staticmethod
     def thumb(p: Sequence[Point], w=None) -> Point:
@@ -811,6 +830,7 @@ class PadHand:
             self._latched = None
             self._off_s = (0.0, 0.0)
             self._dh_s = 0.0
+            self._bend_s = 0.0
             return
         _pts = w if (w is not None and len(w) >= 21) else p
         tx, ty = _palm_frame(_pts)
@@ -872,26 +892,36 @@ class PadHand:
                 self._lifted = False
                 moved = math.hypot(off_s[0] - self._off_lift[0], off_s[1] - self._off_lift[1])
                 near_stick = math.hypot(*off_s) < PAD_LAND_STICK
-                if self._lift_frames < PAD_LIFT_FRAMES:
-                    pass                     # 1-2 frame height noise: ignore completely
-                elif moved >= PAD_LAND_MOVE and not near_stick:
-                    # Came down somewhere else, away from the stick: that is a
-                    # button, held until the thumb lifts again.
-                    self._latched = self._button_name(off_s)
-                elif moved < PAD_LAND_RESWAY or near_stick:
-                    # Put back down on (or beside) the spot it lifted from, or back
-                    # on the stick - including the return from a button: the
-                    # physical spring return. This spot becomes the centre, so
-                    # posture drift never biases a direction, and the thumb coming
-                    # back to the stick can never press the button it was just on
-                    # ("when u press a button it doesnt go back to joystick": the
-                    # landing used to read as a new button direction).
-                    self.rest = (tx, ty, ri, rm, rh)
-                    rx, ry, rh = tx, ty, hgt
+
+                def recentre() -> None:
+                    # The physical spring return: this spot becomes the stick centre, so
+                    # posture drift never biases a direction (and the thumb coming back to
+                    # the stick can never press the button it was just on - "when u press a
+                    # button it doesnt go back to joystick" was this landing reading as a
+                    # new button direction). Height and grip curl are re-learnt too, so a
+                    # re-centre can never turn into a phantom lift or a held trigger.
+                    nonlocal rx, ry, off_s
+                    self.rest = (tx, ty, curl_i, curl_m, hgt)
+                    rx, ry = tx, ty
                     self._off_s = (0.0, 0.0)
                     self._off_lift = (0.0, 0.0)
                     self._dh_s = 0.0
+                    self._bend_s = 0.0
+                    self._trig_base = 0.0
                     off_s = self._off_s
+
+                if self._lift_frames < PAD_LIFT_FRAMES:
+                    pass                     # 1-2 frame height noise: ignore completely
+                elif near_stick or moved < PAD_LAND_RESWAY:
+                    recentre()               # back on the cap, or on the same spot
+                elif (moved >= PAD_LAND_MOVE
+                      or abs(off_s[0]) + abs(off_s[1]) >= PAD_LAND_MOVE):
+                    # Came down away from the take-off spot (or, when the lift and the
+                    # travel were one ball-curve motion, already far from the stick
+                    # centre): that is a button, held until the thumb lifts again.
+                    self._latched = self._button_name(off_s)
+                else:
+                    recentre()               # beside the spot it lifted from
         if self._latched is not None and math.hypot(*off_s) < PAD_LAND_STICK:
             self._latched = None                 # slid back onto the cap: released
         if self._lifted and self._lift_frames >= PAD_LIFT_GIVE_UP:
@@ -917,10 +947,24 @@ class PadHand:
             stick_off = (off_s[0], off_s[1] * PAD_STICK_Y_GAIN)
             self.stick = stick_vector(stick_off, c.stick_deadzone, c.stick_range)
         self._off_prev = self._off_s    # the "still on the cap" spot the next lift takes off from
-        # trigger: middle finger pressing into the grip (analogue by extra bend)
-        bend_m = curl_m - rm
-        if bend_m > PAD_TRIGGER_DEAD:
-            self.trigger = max(0.0, min(1.0, (bend_m - PAD_TRIGGER_DEAD) / c.trigger_range))
+        # trigger: middle finger pressing into the grip (analogue by extra bend).
+        # The rest curl is learnt once; the hand then settles into a tighter grip, and
+        # every extra degree of that would read as a held LT for the rest of the session
+        # (play21 live). So the baseline follows the grip slowly, but only while the
+        # trigger is not being deliberately squeezed (PAD_TRIGGER_GUARD).
+        bend = curl_m - rm - self._trig_base
+        self._bend_s += (bend - self._bend_s) * PAD_TRIGGER_SMOOTH
+        self.trigger = 0.0
+        if self._bend_s > PAD_TRIGGER_DEAD:
+            self.trigger = max(0.0, min(1.0,
+                                      (self._bend_s - PAD_TRIGGER_DEAD) / c.trigger_range))
+        if self.trigger < PAD_TRIGGER_GUARD and curl_m > rm + self._trig_base:
+            # Only ever learn a *tighter* grip. Relaxing the hand is not drift: a looser
+            # middle finger already reads 0, and letting the baseline go negative there
+            # would make the normal grip read as a squeeze when it comes back.
+            rate = (PAD_TRIGGER_ADAPT_FAST if self.trigger < PAD_TRIGGER_SMALL
+                    else PAD_TRIGGER_ADAPT)
+            self._trig_base += (curl_m - rm - self._trig_base) * rate
         # bumper: index finger pressing harder than its grip curl
         if curl_i - ri > PAD_BUMPER_BEND:
             self.buttons.add("lb" if self.side == "left" else "rb")

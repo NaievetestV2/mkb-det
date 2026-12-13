@@ -15,6 +15,8 @@ python main.py {hand|face|air|game|gamepad}   # positional mode (see main.py --h
 python -m pytest tests/ -q         # full suite (~355 pass, 40 skip on a dev box)
 tools/run_tests.sh                 # same, but wraps Xvfb+openbox for headless Linux (no $DISPLAY)
 python tools/download_models.py    # models/ must hold face_landmarker.task + hand_landmarker.task
+python tools/record_labels.py PREFIX   # landmarks + the real pad's buttons/sticks, one clock
+python tools/pad_eval.py PREFIX --emit # stick direction vs the pad, per-button P/R, best rule
 ```
 
 - Baseline env failures on this headless box (NOT code bugs): `test_shipped_templates_are_reproducible_from_fonts`
@@ -683,6 +685,55 @@ press a button it doesnt go back to joystick". Both are code bugs, both now cove
   mapping still misbehaves live. Not added now: it would double the ways a button can fire and
   the lift path needs a fair live test first.
 
+### play22: labeled takes (real pad as ground truth), LT drift
+
+Live after play21: "almost impossible to press the buttons" (and "lt also keeps getting held
+sometimes"), with an explicit request: *a thing that trains by copying the real Bluetooth
+controller's input, mapped to the gesture - with evaluation later*. Built the two halves of
+that loop first, because guessing the press mapping again is exactly what has failed so far:
+
+- **`tools/record_labels.py PREFIX`** records hand landmarks and the physical pad's evdev
+  events in one process with one clock: `PREFIX.jsonl` (the usual `--record` schema) +
+  `PREFIX.btns.jsonl` (header `t0` + absolute-time key/ABS events + guided-prompt marks).
+  The pad is the ground truth; with no pad it falls back to a guided "press B now" script,
+  which works but labels only what the script asked for. One-process recording removes the
+  cross-correlation guessing the old two-terminal `tools/record_pad.py` needed.
+- **`tools/pad_eval.py PREFIX [--emit]`** is the evaluation: (1) frames where the real stick
+  is pushed past half are compared axis by axis with the app's stick (a reversed axis prints
+  `right stick x is REVERSED` - the "moves the other way" bug shows up in seconds instead of a
+  play session); (2) per-button precision/recall of the shipped mapper against the pad;
+  (3) every candidate measure (four pinch distances, four finger curls, thumb offset from the
+  learnt centre, thumb height) is fitted as a single-threshold rule per button and ranked by
+  F1, with `--emit` printing the thresholds to paste into the mapping. `best_rule` is O(n log n)
+  and refuses equal values as thresholds (a constant measure otherwise "separates" frames by
+  sort order). Tests: `tests/test_pad_tools.py` (synthetic take -> pinch ranks top; a
+  deliberate axis mismatch is reported reversed; two held buttons both count; hat axes are one
+  direction at a time).
+- **Pinch distances must be measured in the landmarks' own space**: the first real take came
+  back with `pinch_index 624` because the 2-D pixel distance was divided by the 3-D
+  (metre-scale) hand size.
+- **LT held ("lt keeps getting held sometimes")** is baseline drift of the middle-curl rest:
+  the rest is learnt once at startup, the hand settles into a tighter grip, and every extra
+  degree reads as a squeeze for the rest of the session. `PadHand` now has a one-sided,
+  slow trigger baseline (`_trig_base`, 8 s tau, fast while the trigger reads <0.30) that only
+  ever learns a *tighter* grip and never adapts above `PAD_TRIGGER_GUARD` 0.60, so a
+  deliberate squeeze (>=0.6) is never eaten; the bend is EMA-smoothed (`PAD_TRIGGER_SMOOTH`)
+  so curl jitter cannot flick LT. Replay one_players2: LT>0.05 14.1% -> 12.2%, and the
+  longest LT run there is a genuine 17 s full squeeze (curl 118-130 vs rest 87), untouched.
+  Tests: `test_a_settled_tighter_grip_does_not_hold_the_trigger`,
+  `test_a_deliberate_squeeze_is_not_eaten_by_the_trigger_drift` (synth hands cannot make a
+  partial curl - `bent_middle(deg)` bends the middle finger out of the palm plane in world z).
+- **Presses made easier at the user's request**: a landing now also presses when the thumb is
+  already >=0.14 from the stick centre (not only when it travelled >=0.14 from the take-off
+  spot), because the lift and the sideways travel are one ball-curve motion and the take-off
+  spot is measured one frame into it. A landing within `PAD_LAND_RESWAY` 0.08 of the take-off
+  spot stays a spring return (a stick released at full tilt must not press that direction -
+  `test_landing_where_it_lifted_is_not_a_button` caught exactly that). Replay: one_players2
+  button-held 0.5-2.1% -> 2.8-5.6%, same press episodes (the presses hold longer).
+- Not done yet, and deliberately so: switching the face buttons/D-pad to ALVR-style pinches.
+  The take from the user decides it - the tool ranks pinch vs curl vs lift on *their* hands,
+  then the mapping changes once, with numbers before and after.
+
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
 - **Multi-person**: `--players 1..4` **launch flag** (default 1 = unchanged; moved from
@@ -776,3 +827,7 @@ decisions; air-mode left/right + handwriting accuracy on a real camera; game/gam
 EaglercraftX/mcraft.fun and virtual gamepad on Windows; AVX-less CPU speed; user `--record`
 tuning + Thai default templates; future items from report §5.5 (GUI settings page, auto-calibrate,
 face-mode drag/scroll, word prediction).
+
+Waiting on the user: one labeled take (`tools/record_labels.py` with the BT pad, ~1-2 min) so
+`tools/pad_eval.py --emit` can decide the gamepad press mapping from data (pinch vs lift) and
+confirm the stick axes against the real pad.

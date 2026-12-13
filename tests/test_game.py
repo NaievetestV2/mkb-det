@@ -899,6 +899,26 @@ def grip(thumb=(0.0, 0.0), index="bent", middle=False, ring=False, pinky=False,
     return pts
 
 
+def bent_middle(deg, base=None):
+    """The synth grip with the middle finger bent `deg` more degrees out of the palm
+    plane (world z) - an extra middle curl the flat synth hand cannot express.
+
+    Returns 3-D world points; `[(x, y) for x, y, *_ in bent_middle(...)]` are the
+    matching 2-D landmarks when a test drives PadHand directly."""
+    base = base if base is not None else grip()
+    w = to3d(base)
+    p9, p10 = w[9], w[10]
+    seg = math.dist(p9, p10)
+    v = tuple((p10[i] - p9[i]) / seg for i in range(3))
+    a = math.radians(deg)
+    d = (0.0, v[1] * math.cos(a) - v[2] * math.sin(a), v[1] * math.sin(a) + v[2] * math.cos(a))
+    p11 = tuple(p10[i] + seg * d[i] for i in range(3))
+    p12 = tuple(p11[i] + seg * d[i] for i in range(3))
+    out = list(w)
+    out[11], out[12] = p11, p12
+    return out
+
+
 def test_multi_person_detector_searches_full_frame():
     """ROI zoom tracks the primary face only - with num_people > 1 it cropped
     player 2 out entirely (play18 live: "only detects 1 hands"). Multi-person
@@ -1010,6 +1030,44 @@ def test_middle_press_is_trigger_and_index_press_is_bumper():
     s = last_state(d)
     assert s.lt == pytest.approx(1.0) and s.rt == pytest.approx(1.0)
     assert {"lb", "rb"} <= s.buttons
+
+
+def test_a_settled_tighter_grip_does_not_hold_the_trigger():
+    """play21 live: "lt also keeps getting held sometimes". The rest curl is learnt
+    once; a hand that then settles into a slightly tighter grip reads every extra
+    degree as a squeeze and LT stays on for the rest of the session. The baseline
+    now follows that drift (and only while it is small), so LT goes back to 0."""
+    from gesturectl.game_control import PadHand
+    cfg = Config()
+    h = PadHand(cfg, cfg.pad_right_fingers, side="right")
+    rest3 = to3d(grip(middle=True))
+    for _ in range(12):
+        h.update(grip(middle=True), rest3)
+    assert h.rest is not None
+    bent3 = bent_middle(20, grip(middle=True))
+    bent2 = [(x, y) for x, y, *_ in bent3]
+    peak = 0.0
+    for _ in range(100):
+        h.update(bent2, bent3)
+        peak = max(peak, h.trigger)
+    assert peak > 0.1                       # it did read as a squeeze at first...
+    assert h.trigger < 0.05                 # ...and the baseline learnt it, so LT is off
+
+
+def test_a_deliberate_squeeze_is_not_eaten_by_the_trigger_drift():
+    """The drift guard must never eat a real squeeze: squeezing the middle finger
+    hard and holding it keeps LT at full, however long it is held."""
+    from gesturectl.game_control import PadHand
+    cfg = Config()
+    h = PadHand(cfg, cfg.pad_right_fingers, side="right")
+    rest3 = to3d(grip(middle=True))
+    for _ in range(12):
+        h.update(grip(middle=True), rest3)
+    bent3 = bent_middle(45, grip(middle=True))
+    bent2 = [(x, y) for x, y, *_ in bent3]
+    for _ in range(200):
+        h.update(bent2, bent3)
+    assert h.trigger == pytest.approx(1.0)
 
 
 def test_thumb_lift_then_land_elsewhere_presses_a_button():
