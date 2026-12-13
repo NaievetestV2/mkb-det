@@ -611,6 +611,40 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   sizes below rest height (caps raised, buttons flush). Synth tests pass via the
   2D fallback path (flat worlds).
 
+### play20: "moves quite randomly" was a flipping axis, not the mapping
+
+The 3D palm-frame thumb was already rotation-proof in synth data, but on real recordings it
+was random. Measured on `one_players2.jsonl` / `two_players2.jsonl` (`/tmp/opencode/analyze_axes.py`):
+
+- **The palm chirality sign flipped on 4-12% of frames** (left 12.4%, right 12.4%/8.7%/4.0%
+  per file). Holding an imaginary pad means the palm is edge-on to the camera: |cross(ay,ax).z|
+  has p50 only 0.13-0.24 and p5 0.009-0.07, so the sign is noise. Every flip inverted the whole
+  stick x axis (`off.x = orient·Δpx`). Fix: latch the sign from the rest frames (`_orients`
+  median) and never read it per frame.
+- **Jitter ≈ travel**: palm-frame frame-to-frame jitter is 0.06-0.09 hand sizes while
+  `stick_range` was 0.10 - i.e. the whole stick was noise, deadzone 0.02. Now smoothed
+  (EMA 0.35) with `stick_deadzone` 0.08 and `stick_range` 0.30 (measured deliberate travel
+  0.35-0.45/hand-size each way, p90 |off| 0.26-0.49).
+- **Stick click fired on most frames**: the old height test `abs(hgt) < abs(rh) - 0.04` compared
+  absolute values (sign-meaningless) and 0.04 sat below the 0.05 jitter, so L3/R3 toggled
+  sprint/crouch constantly. Removed - a height drop cannot be told from the lift with one camera.
+- **Physical model (user's own description, taken as the spec):** "the stick stays with ur hand,
+  u reset it to center when needed... the stick resets after u lift finger up... u lift ur hands
+  up from the sticks and press down on a specific small area near the stick... ur hand is level
+  or goes on a ball curve." Implemented as a spring-return stick: while the thumb is lifted
+  (|height - rest| > 0.18, release 0.10; measured |dh| p50 0.02-0.05, p90 0.17-0.30) the stick
+  reads 0; **landing back near the take-off spot becomes the new centre** and the offset is
+  measured from there, so posture drift (play18: ~0.9 hand sizes) can never bias a direction.
+  Landing *away* from the take-off spot (≥0.14, with ≥3 lifted updates) presses the button of
+  that dominant direction, held until the next lift. Lifting at the cap frees the thumb; a stick
+  release lands where it took off and can never press a button.
+- Auto-recentring is gone: it fought held pushes (1.5%/frame of a deliberate push decayed away
+  over 3 s) and the user controls the centre themselves. Rest learning at startup is unchanged.
+
+Replay of `one_players2.jsonl` (9990 frames) under the new model: stick output non-zero on
+10.0% (left) / 4.6% (right) of frames with 0.1-0.2 full sign flips per minute and |off| p90
+0.26/0.49 when pushed; presses are only the lift-and-land ones (`/tmp/opencode/replay_pad.py`).
+
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
 - **Multi-person**: `--players 1..4` **launch flag** (default 1 = unchanged; moved from

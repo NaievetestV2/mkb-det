@@ -47,6 +47,21 @@ class Driver:
             self.t += DT
         return self
 
+    def up(self, left=None, right=None, face=None, dz=0.03, n=1):
+        """Like frame(), but the thumb tip is lifted `dz` off the palm plane (world
+        units) - the physical 'thumb off the cap' that presses nothing but frees the
+        thumb to land on a button."""
+        for _ in range(n):
+            hands = {k: v for k, v in (("left", left), ("right", right)) if v is not None}
+            world = {}
+            for k, v in hands.items():
+                w = [list(p) for p in to3d(v)]
+                w[4][2] += dz
+                world[k] = [tuple(p) for p in w]
+            self.out += self.c.update(AirObservation(face, hands, world), synth.SIZE, self.t)
+            self.t += DT
+        return self
+
     def inputs(self):
         return [c for c in self.out if not isinstance(c, (MoveBy, LookVelocity, PadUpdate))]
 
@@ -907,47 +922,41 @@ def test_rest_is_learnt_from_grip_pose_not_presenting_hands():
 
 
 def test_steady_thumb_recentres_a_biased_rest():
-    """A thumb that habitually settles off-centre slowly becomes the centre, so
-    stick directions stop being eaten on one side (play18 recording: median
-    thumb offset ~0.9 hand sizes from the startup rest)."""
+    """The stick centre follows the physical spring return: lift the thumb off the
+    cap and put it back down, and wherever it landed is the new centre, so a biased
+    startup rest stops eating one direction (play18: median thumb ~0.9 hand sizes
+    off the startup rest)."""
     d = pad().frame(left=grip(), right=grip(), n=10)      # rest learnt centred
-    d.frame(left=grip(thumb=(0.30, 0.30)), n=1200)       # thumb habitually down-right of it
-    s = last_state(d)
-    assert abs(s.lx) < 0.5 and abs(s.ly) < 0.5           # centre crept to the habit
+    biased = grip(thumb=(0.30, 0.30))
+    d.frame(left=biased, n=20)
+    assert abs(d.c.states[0].lx) > 0.5                    # pushing it reads as a push
+    d.up(left=biased, n=4)                                # lift the thumb off the cap
+    d.frame(left=biased, n=5)                             # land back on the same spot
+    assert abs(d.c.states[0].lx) < 0.2                    # that spot is the centre now
 
 
-def test_lifted_thumb_does_not_recentre_the_rest():
-    """Height gate: rest only adapts while the thumb is at cap height. A thumb
-    held lifted off the pad plane (reaching/presenting) must not become the
-    centre - stick caps sit raised, buttons flush (play18)."""
-    d = pad().frame(left=grip(), right=grip(), n=10)      # rest learnt (flat world, h=0)
-    base = grip(thumb=(0.30, 0.30))
-    w = [list(p) for p in to3d(base)]
-    w[4][2] += 30.0                                       # lift thumb tip off the cap plane
-    obs = AirObservation(hands={"left": base}, world={"left": [tuple(p) for p in w]})
-    for _ in range(300):
-        d.c.update(obs, synth.SIZE, d.t)
-        d.t += DT
-    assert abs(d.c.states[0].lx) > 0.5                    # stick still deflects: centre did not creep to it
+def test_lifted_thumb_springs_the_stick_back():
+    """A real stick springs to centre the moment you let go. Lifting the thumb off
+    the cap must zero the stick even while the thumb is still pushed out
+    (play18 live: "the stick resets after u lift finger up")."""
+    d = pad().frame(left=grip(), right=grip(), n=10)
+    d.frame(right=grip(thumb=(0.30, 0)), n=5)
+    assert last_state(d).rx > 0.5
+    d.up(right=grip(thumb=(0.30, 0)), n=4)
+    assert (last_state(d).rx, last_state(d).ry) == (0.0, 0.0)
 
 
 def test_stick_click_by_height_drop():
-    """L3/R3: thumb on the cap (rest learnt raised) pressing down to the palm
-    plane clicks the stick - caps sit raised, buttons flush (play18)."""
-    d = pad()
-    base = grip()
-    w_up = [list(p) for p in to3d(base)]
-    w_up[4][2] += 30.0                                       # thumb hovering over the cap plane
-    obs_up = AirObservation(hands={"left": base}, world={"left": [tuple(p) for p in w_up]})
-    for _ in range(10):
-        d.c.update(obs_up, synth.SIZE, d.t)
-        d.t += DT
-    assert d.c.left.rest is not None and "ls" not in d.c.states[0].buttons
-    obs_dn = AirObservation(hands={"left": base}, world={"left": to3d(base)})   # pressed to the plane
-    for _ in range(3):
-        d.c.update(obs_dn, synth.SIZE, d.t)
-        d.t += DT
-    assert "ls" in d.c.states[0].buttons
+    """L3/R3 was removed with the height model: a thumb-height drop cannot be told
+    from the lift used to reach buttons with one webcam (play18: the click fired on
+    most frames, toggling sprint/crouch at random), so no stick click is emitted."""
+    d = pad().frame(left=grip(), right=grip(), n=10)
+    w = [list(p) for p in to3d(grip())]
+    w[4][2] -= 0.03                                       # thumb pressed to/below the plane
+    d.out += d.c.update(AirObservation(hands={"left": grip()},
+                                       world={"left": [tuple(p) for p in w]}), synth.SIZE, d.t)
+    d.t += DT
+    assert {"ls", "rs"} & last_state(d).buttons == set()
 
 
 def test_palm_frame_thumb_ignores_hand_rotation():
@@ -968,9 +977,9 @@ def test_palm_frame_thumb_ignores_hand_rotation():
 def test_gamepad_thumbs_are_the_sticks():
     d = pad().frame(left=grip(), right=grip(), n=10)            # rest learnt
     assert last_state(d) == NEUTRAL
-    d.frame(left=grip(thumb=(0, -0.10)), right=grip(thumb=(0.10, 0)), n=10)   # at full stick travel
+    d.frame(left=grip(thumb=(0, -0.30)), right=grip(thumb=(0.32, 0)), n=10)   # at full stick travel
     s = last_state(d)
-    # abs=0.05 main-axis: rest auto-centring + palm-projection scale on synth geometry;
+    # abs=0.05 main-axis: palm-projection scale on synth geometry;
     # abs=0.15 cross-axis: synth palm axes are skewed, so a pure push leaks ~0.1 lateral
     assert (s.lx, s.ly) == (pytest.approx(0, abs=0.15), pytest.approx(-1, abs=0.05))
     assert (s.rx, s.ry) == (pytest.approx(1, abs=0.05), pytest.approx(0, abs=0.15))
@@ -993,26 +1002,39 @@ def test_middle_press_is_trigger_and_index_press_is_bumper():
     assert {"lb", "rb"} <= s.buttons
 
 
-def test_thumb_lift_and_press_is_face_and_dpad_buttons():
-    """Reach-then-retract = button press, classified by reach-peak position
-    relative to the button cluster centre forward of the stick (physical-pad
-    geometry): right thumb reaches to the B spot (forward+right of stick) then
-    retracts -> B, not Y (thumbs arc upward en route - play18 live). Left same
-    -> D-pad. Open hand still gives Start."""
+def test_thumb_lift_then_land_elsewhere_presses_a_button():
+    """The physical gesture the user described: lift the thumb off the stick cap,
+    move it to a small area near the stick, press down there. Landing somewhere
+    else than where it lifted = that button (held until it lifts again); coming
+    down on the stick itself = just the spring return, no button."""
     d = pad().frame(left=grip(), right=grip(), n=10)
-    d.frame(right=grip(thumb=(0.16, -0.20)), n=8)                   # reach to the B spot: no press yet
-    assert "b" not in last_state(d).buttons
-    d.frame(right=grip(thumb=(0.10, -0.12)), n=2)                   # retract = press down: B
+    d.up(right=grip(), n=4)                                         # lift straight off the cap
+    d.up(right=grip(thumb=(0.25, 0)), n=4)                          # travel to the B spot in the air
+    assert last_state(d).buttons == set() and last_state(d).rx == 0.0   # in the air: no stick, no press
+    d.frame(right=grip(thumb=(0.25, 0)), n=3)                       # press down there: B
     s = last_state(d)
     assert "b" in s.buttons and s.rx == 0.0
-    d.frame(right=grip(thumb=(0.05, 0)), n=2)                       # back on the stick: released
+    d.up(right=grip(thumb=(0.25, 0)), n=4)                          # lift again: release
     assert "b" not in last_state(d).buttons
-    d.frame(left=grip(thumb=(-0.06, -0.30)), right=grip(), n=8)     # left thumb reaches to D-pad up spot...
-    d.frame(left=grip(thumb=(-0.04, -0.18)), n=2)                   # ...retracts: D-pad up
-    s = last_state(d)
-    assert "up" in s.buttons and "b" not in s.buttons
-    d.frame(left=grip(), right=grip(middle=True, ring=True, pinky=True, index="straight"), n=5)
-    assert last_state(d).buttons == {"start"}                  # open hand: only Start
+    d.frame(left=grip(), right=grip(), n=3)
+    d.up(left=grip(), n=4)                                          # left thumb lifts...
+    d.up(left=grip(thumb=(0, -0.25)), n=4)                          # ...travels up and...
+    d.frame(left=grip(thumb=(0, -0.25)), n=3)                       # ...lands: D-pad up
+    assert "up" in last_state(d).buttons
+    d.up(left=grip(thumb=(0, -0.25)), n=4)
+    d.frame(left=grip(), n=3)                                       # back on the stick: centre follows
+    assert last_state(d).buttons == set()
+
+
+def test_landing_where_it_lifted_is_not_a_button():
+    """Pushing the stick and letting go is not a press: the thumb lifts and lands
+    on the same spot (the real spring return), so no button may fire there."""
+    d = pad().frame(left=grip(), right=grip(), n=10)
+    d.frame(right=grip(thumb=(0.30, 0)), n=5)
+    d.up(right=grip(thumb=(0.30, 0)), n=3)                          # lift while still pushed out
+    d.frame(right=grip(thumb=(0.30, 0)), n=5)                       # land back on it
+    assert last_state(d).buttons == set()
+    assert (last_state(d).rx, last_state(d).ry) == (0.0, 0.0)       # and that spot is the new centre
 
 
 def test_gamepad_face_does_nothing_and_finish_is_neutral():
@@ -1042,10 +1064,11 @@ def test_gamepad_rest_is_learnt_from_a_still_hand():
 
 
 def test_gamepad_a_natural_thumb_push_moves_the_stick():
-    """The thumb travels about 1 cm on a real stick; it must not fall inside the dead zone."""
+    """A real 1 cm stick push is ~0.15 hand sizes: clearly past the jitter floor
+    (0.06) but not full travel - it must give a proportional, not saturated, read."""
     d = pad().frame(left=grip(), right=grip(), n=10)
-    d.frame(left=grip(), right=grip(thumb=(0.12, 0)), n=1)
-    assert last_state(d).rx > 0.3
+    d.frame(left=grip(), right=grip(thumb=(0.20, 0)), n=5)     # 5 frames: smoothed offset settles
+    assert 0.2 < last_state(d).rx < 1.0
 
 
 # --- executor and backends -----------------------------------------------------------------
@@ -1159,13 +1182,15 @@ def test_gamepad_two_players_each_get_their_own_pad():
     for _ in range(10):
         d.c.update(obs, synth.SIZE, d.t)
         d.t += DT
-    p2r_moved = shifted(grip(thumb=(0.12, 0)), -60)
+    p2r_moved = shifted(grip(thumb=(0.30, 0)), -60)
     obs2 = AirObservation(face=synth.face(), hands={"left": p1l, "right": p1r},
                           world={"left": w1l, "right": w1r},
                           faces=[synth.face(), f2],
                           hands_all=[p1l, p1r, p2l, p2r_moved],
                           world_all=[w1l, w1r, w2l, to3d(p2r_moved)])
-    out = d.c.update(obs2, synth.SIZE, d.t)
+    for _ in range(5):                      # smoothed offset needs a few frames to settle
+        out = d.c.update(obs2, synth.SIZE, d.t)
+        d.t += DT
     pads = [c for c in out if isinstance(c, PadUpdate)]
     assert [c.player for c in pads] == [0, 1]
     assert pads[0].state == NEUTRAL and pads[1].state.rx > 0.3
@@ -1330,17 +1355,20 @@ def test_pipeline_gamepad_pause_centres_pad():
     import numpy as np
     g = RecordingGamepad()
     cfg = Config()
-    obs = AirObservation(hands={"right": grip()})
+    obs = AirObservation(hands={"right": grip()}, world={"right": to3d(grip())})
     pipe = Pipeline("gamepad", FakeDetector(obs), Executor(RecordingBackend(), (100, 100), cfg,
                                                            gamepad=g), cfg)
     frame = np.zeros((480, 640, 3), np.uint8)
     for i in range(15):
         pipe.process(frame, i * DT)
-    obs.hands["right"] = grip(thumb=(0, 0.45))          # thumb reaches down past the stick...
-    for i in range(15, 18):
+    obs.hands["right"] = grip(thumb=(0, 0.30))          # thumb moves to the A spot...
+    w = [list(p) for p in to3d(obs.hands["right"])]
+    w[4][2] += 0.03                                     # ...having lifted off the cap
+    obs.world["right"] = [tuple(p) for p in w]
+    for i in range(15, 19):
         pipe.process(frame, i * DT)
-    obs.hands["right"] = grip(thumb=(0, 0.30))          # ...retracts: face button A
-    for i in range(18, 21):
+    obs.world["right"] = to3d(obs.hands["right"])       # pressed down: face button A
+    for i in range(19, 22):
         pipe.process(frame, i * DT)
     assert g.states[-1].buttons == {"a"}
     pipe.set_paused(True)
