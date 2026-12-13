@@ -640,7 +640,7 @@ PAD_BUMPER_BEND = 12.0    # degrees of extra index bend (pressing the index into
                           # past its rest curl that counts as LB/RB, like a DualSense bumper
                           # (was 25: a gripped index is already curled - play18 "RB not pressing")
 PAD_TRIGGER_DEAD = 10.0   # degrees of extra middle bend before LT/RT starts to rise
-PAD_PRESS_REACH = 0.24    # hand sizes the thumb must reach (2x full stick travel) before a
+PAD_PRESS_REACH = 0.20    # hand sizes the thumb must reach (2x full stick travel) before a
 PAD_PRESS_RETRACT = 0.10  # retract of that much counts as pressing a face/D-pad button.
                           # (0.20/0.07 let natural wobble re-trigger presses constantly -
                           # play18 one-player recording: buttons fired ~80% of frames.)
@@ -771,7 +771,10 @@ class PadHand:
                        and self._prev_mag_s - mag_s > 0.02)   # actually retracting, not wobbling
         self._prev_mag_s = mag_s
         if trigger_now and self._latched is None:
-            self._latched = self._button_name(self._reach_vec)   # direction at furthest reach
+            # Classify by where the thumb IS at the trigger moment (on the button),
+            # not the reach peak: thumbs arc upward on the way to the cluster, so
+            # peak direction biased everything to Y (play18 live).
+            self._latched = self._button_name(off_s)
         if self._latched is not None and mag_s >= 0.08:   # held until the thumb returns to centre
             self.buttons.add(self._latched)
         else:

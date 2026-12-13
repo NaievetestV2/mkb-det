@@ -564,6 +564,15 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   slow adapt 0.004→0.0025, press reach/retract 0.20/0.07→0.24/0.10, and the
   pressed button is latched from the reach-peak direction until the thumb
   returns to centre.
+- **Press classification by trigger-moment position (play18 follow-up):** thumbs
+  arc upward when reaching for the face cluster, so latching the button from
+  the reach-peak direction kept firing Y ("keeps switching to Y, right side
+  barely works"). The latched button now comes from the thumb offset at the
+  trigger moment (where the thumb actually landed), reach eased back to 0.20
+  (velocity gate + smoothing keep wobble presses out). A labeled physical-pad
+  recording attempt (pad presented to camera, rest learnt mid-raise, mostly
+  setup/idle) was not usable for a palm-frame remodel — that derivation needs
+  a play-grip labeled take; deferred.
 - **Physical-pad labeled recording (user idea):** replaying the first attempt
   (pad presented to the camera, unlabeled order) was chaotic — rest learnt
   mid-raise. The reliable version: user holds a real DualShock-style pad in
