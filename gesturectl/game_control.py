@@ -62,15 +62,26 @@ PAD_OFF_SMOOTH = 0.35             # per-frame EMA weight of the thumb offset / h
                                   # (as big as a whole stick push) - unsmoothed it IS noise.
 PAD_LIFT_UP = 0.18                # |height - rest height| (hand sizes) that means the thumb
                                   # LEFT the stick cap: measured |dh| on real play has median
-                                  # 0.02-0.05 (noise) and p90 0.17-0.30 (deliberate lifts), so
-                                  # this only fires on a real lift/press, never on jitter.
+                                  # 0.02-0.05 (noise) and p90 0.17-0.30 (deliberate lifts).
+                                  # The height is the noisiest signal we have (10-40% of real
+                                  # frames cross any threshold for a frame or two), so a lift
+                                  # only does anything once it has lasted PAD_LIFT_FRAMES and
+                                  # every action it can take is set up to be harmless.
 PAD_LIFT_DOWN = 0.10              # ...and back onto the pad when it returns inside this
                                   # (hysteresis: one threshold would flicker at the boundary).
 PAD_LIFT_FRAMES = 3               # a press needs the thumb to stay up this many updates: a
                                   # stick release is a 1-frame blip, a reach to a button is not
+PAD_LIFT_GIVE_UP = 12             # a lift lasting longer than this (~1.2 s at 10 fps) cannot
+                                  # be real - the thumb-height baseline has drifted - so the
+                                  # rest height is re-learnt from here and the stick comes
+                                  # back, instead of leaving it dead ("doesnt go back to
+                                  # joystick")
 PAD_LAND_MOVE = 0.14              # landing this far from the take-off spot = a button (the
                                   # thumb moved to a different small area); closer = the stick
                                   # simply sprang back and this spot becomes the new centre.
+PAD_LAND_RESWAY = 0.08            # a landing within this of the take-off spot is the same
+                                  # spot (spring return). 0.08-0.14 is neither: the centre is
+                                  # left alone, which can only ever be harmless.
 PAD_LAND_STICK = 0.10             # inside this of the centre the thumb is back on the stick
                                   # (a latched button releases here, without lifting)
 PAD_STICK_Y_GAIN = 1.5            # the palm's wrist->finger axis travels ~0.35 hand sizes
@@ -660,8 +671,6 @@ PAD_BUMPER_BEND = 12.0    # degrees of extra index bend (pressing the index into
                           # past its rest curl that counts as LB/RB, like a DualSense bumper
                           # (was 25: a gripped index is already curled - play18 "RB not pressing")
 PAD_TRIGGER_DEAD = 10.0   # degrees of extra middle bend before LT/RT starts to rise
-PAD_BUTTON_OFFSET = 0.10  # hand sizes from the stick centre before a landing counts as
-                          # having come down on a button rather than the stick itself.
 
 
 def _palm_height(w) -> float:
@@ -684,19 +693,23 @@ def _palm_height(w) -> float:
     return sum((p4[i] - p5[i]) * n[i] for i in range(3)) / ln / size
 
 
-def _palm_frame(pts) -> tuple[float, float, float]:
+def _palm_frame(pts) -> tuple[float, float]:
     """Thumb tip (p4) relative to the index knuckle (p5) in PALM coordinates:
     x along index->pinky knuckle axis, y along wrist->middle-knuckle axis
     (both unit vectors in the points' own space: world 3D when given, else
-    2D image), in hand sizes. Third return is the orientation sign:
-    -sign(cross(ay, ax).z) — palm-to-camera gives -1, dorsal (play grip)
-    gives +1 per hand chirality, measured on real recordings. Because the
-    frame comes from the hand itself, rotating the hand does not move the
-    coordinates (image-frame offsets swung ~1 hand size with rotation -
-    play18 "wrong direction" sticks), and forward pushes (mostly depth in
-    2D projection) register on the y axis via the 3D landmarks."""
+    2D image), in hand sizes. Because the frame comes from the hand itself,
+    rotating the hand does not move the coordinates (image-frame offsets swung
+    ~1 hand size with rotation - play18 "wrong direction" sticks), and forward
+    pushes (mostly depth in 2D projection) register on the y axis via the 3D
+    landmarks.
+
+    The camera never mirrors, so which way along the index->pinky axis is the
+    user's right is a property of the HAND SIDE alone (PadHand._orient), not of
+    the palm's facing: the old per-frame chirality sign was exactly that
+    assumption and it is noise in a gamepad grip, where the palms are edge-on
+    to the camera (|cross(ay,ax).z| p50 only 0.13-0.34 on real recordings)."""
     if pts is None or len(pts) < 21:
-        return (0.0, 0.0, 1.0)
+        return (0.0, 0.0)
     dim = len(pts[0])
     size = max(math.dist(pts[0], pts[9]), math.dist(pts[5], pts[17])) or 1.0
 
@@ -712,9 +725,7 @@ def _palm_frame(pts) -> tuple[float, float, float]:
     rel = sub(pts[4], pts[5])
     px = sum(rel[i] * ax[i] for i in range(dim)) / size
     py = sum(rel[i] * ay[i] for i in range(dim)) / size
-    cz = ay[0] * ax[1] - ay[1] * ax[0]
-    orient = -1.0 if cz > 0 else 1.0
-    return (px, py, orient)
+    return (px, py)
 
 
 class PadHand:
@@ -738,16 +749,12 @@ class PadHand:
         self.cfg, self.fingers, self.side = cfg, fingers, side
         self.pose = PoseTracker(cfg.thumb_out)
         self.samples: list[tuple[float, float, float, float, float]] = []
-        self._orients: list[float] = []         # palm chirality votes while learning the rest
         self.seen = 0                           # frames seen while learning the rest
         self.rest: tuple[float, float, float, float, float] | None = None  # thumb x,y, index curl, middle curl, thumb height
         self.stick = (0.0, 0.0)
         self.trigger = 0.0
         self.buttons: set[str] = set()
         self.thumb_raw: tuple[float, float] | None = None     # thumb vs index knuckle, no rest yet
-        self._orient = 0.0                      # LATCHED palm chirality (see _palm_frame):
-                                                # the per-frame sign flips on 4-12% of real
-                                                # frames and inverts the whole stick axis
         self._off_prev = (0.0, 0.0)             # last frame's offset (take-off spot of a lift)
         self._lifted = False                    # thumb off the stick cap right now
         self._lift_frames = 0                   # how long it has stayed up (a stick release
@@ -757,11 +764,26 @@ class PadHand:
         self._off_s = (0.0, 0.0)                # smoothed thumb offset (jitter otherwise flicks
         self._dh_s = 0.0                        # the stick and fires presses - play18 live)
 
+    @property
+    def _orient(self) -> float:
+        """Which way along the palm's index->pinky axis is the user's right.
+
+        Fixed by the hand side alone: the camera never mirrors, so for a right
+        hand the pinky knuckle (p17) is the user's right of the index knuckle
+        (p5) and for a left hand it is the user's left. Measured on the user's
+        recordings (one_players2/two_players2): right ax.x median -0.14 (88% of
+        frames negative), left +0.11.
+
+        This used to be read per frame from the palm's chirality
+        (-sign(cross(ay,ax).z)), which flips on 4-12% of real frames - in a
+        gamepad grip the palms are edge-on to the camera, so |cz| is only
+        0.13-0.34 and its sign is noise - and every flip inverted the whole
+        stick x axis ("sometimes even when u move right it moves left")."""
+        return 1.0 if self.side == "right" else -1.0
+
     def recalibrate(self) -> None:
         self.samples, self.seen, self.rest = [], 0, None
-        self._orients = []
         self.thumb_raw = None
-        self._orient = 0.0
         self._off_prev = (0.0, 0.0)
         self._lifted = False
         self._lift_frames = 0
@@ -775,8 +797,7 @@ class PadHand:
         """Thumb tip relative to the index knuckle in PALM coordinates (hand
         sizes), from world landmarks when available (_palm_frame docstring)."""
         pts = w if (w is not None and len(w) >= 21) else p
-        px, py, _orient = _palm_frame(pts)
-        return (px, py)
+        return _palm_frame(pts)
 
     def update(self, p: Sequence[Point] | None, w=None) -> None:
         self.stick, self.trigger, self.buttons = (0.0, 0.0), 0.0, set()
@@ -792,7 +813,7 @@ class PadHand:
             self._dh_s = 0.0
             return
         _pts = w if (w is not None and len(w) >= 21) else p
-        tx, ty, orient = _palm_frame(_pts)
+        tx, ty = _palm_frame(_pts)
         curl_i = self.pose.curls.get("index", 0.0)
         curl_m = self.pose.curls.get("middle", 0.0)
         hgt = _palm_height(w)
@@ -811,10 +832,9 @@ class PadHand:
                           PAD_HEIGHT_SLACK)
                 if any(abs(v - m) > sl for v, m, sl in
                        zip((tx, ty, curl_i, curl_m, hgt), med, slacks)):
-                    self.samples, self._orients = [], []
+                    self.samples = []
             if grip_pose:
                 self.samples.append((tx, ty, curl_i, curl_m, hgt))
-                self._orients.append(orient)
             if len(self.samples) < REST_FRAMES:
                 if self.seen < REST_GIVE_UP:
                     return
@@ -822,13 +842,9 @@ class PadHand:
                     self.seen = 0
                     return
             self.rest = tuple(median(s[i] for s in self.samples) for i in range(5))  # type: ignore[assignment]
-            # Latch the palm chirality from the rest frames. The raw cross-product
-            # sign flips on 4-12% of frames in a real gamepad grip (palms edge-on
-            # to the camera, |cz| p50 only 0.13-0.24), and every flip inverts the
-            # stick's x axis - the "moves quite randomly" of play18.
-            self._orient = 1.0 if median(self._orients) >= 0 else -1.0
         c, (rx, ry, ri, rm, rh) = self.cfg, self.rest
-        # unmirrored camera: thumb moving to the user's right = image left.
+        # unmirrored camera: thumb moving to the user's right = image left, and the
+        # palm's index->pinky axis already points that way (see _orient above).
         # off: x+ = user's right, y+ = down (image), in hand sizes from the stick centre.
         off = (self._orient * (tx - rx), -(ty - ry))
         # Smooth before anything uses it: measured palm-frame jitter is ~0.06 hand
@@ -839,47 +855,61 @@ class PadHand:
         off_s = self._off_s
         self._dh_s += (hgt - rh - self._dh_s) * PAD_OFF_SMOOTH
         dh = self._dh_s
-        if not self._lifted and abs(dh) > PAD_LIFT_UP:
-            # Thumb left the cap: the real stick springs back and the thumb is now
-            # free to travel to a button (play18 live: "the stick resets after u
-            # lift finger up, ur hand is level or goes on a ball curve").
-            self._lifted = True
-            self._lift_frames = 0
-            # Take-off spot = the last frame with the thumb still down: the lift and
-            # the sideways travel are one ball-curve motion, so this frame's offset
-            # is already part-way to the button.
-            self._off_lift = self._off_prev
-        elif self._lifted and abs(dh) < PAD_LIFT_DOWN:
-            self._lifted = False
-            moved = math.hypot(off_s[0] - self._off_lift[0], off_s[1] - self._off_lift[1])
-            if (abs(off_s[0]) + abs(off_s[1]) >= PAD_LAND_MOVE and moved >= PAD_LAND_MOVE
-                    and self._lift_frames >= PAD_LIFT_FRAMES):
-                # Came down somewhere else, away from the stick: that is a button
-                # (held until the thumb lifts again). A stick release lands on the
-                # take-off spot (moved ~0) and must never press anything.
-                self._latched = self._button_name(off_s)
-            else:
-                # Came back down on (or beside) the stick: spring return - this spot
-                # becomes the centre, so posture drift never biases a direction.
-                self.rest = (tx, ty, ri, rm, rh)
-                rx, ry, rh = tx, ty, hgt
-                self._off_s = (0.0, 0.0)
-                self._off_lift = (0.0, 0.0)
-                self._dh_s = 0.0
-        if self._lifted:
-            # Thumb in the air: no stick (the spring is out), and lifting releases
-            # whatever button was held.
-            self._lift_frames += 1
-            self._latched = None
-            self.stick = (0.0, 0.0)
-        elif self._latched is not None:
-            # Button held while the thumb stays on it; released when it comes back
-            # to the stick (or lifts again, above).
-            if math.hypot(*self._off_s) < PAD_LAND_STICK:
+        if not self._lifted:
+            if abs(dh) > PAD_LIFT_UP:
+                # Thumb left the cap: the real stick springs back and the thumb is
+                # now free to travel to a button (play18 live: "the stick resets
+                # after u lift finger up, ur hand is level or goes on a ball
+                # curve"). Take-off spot = the last frame with the thumb still
+                # down: the lift and the sideways travel are one ball-curve
+                # motion, so this frame's offset is already part-way there.
+                self._lifted, self._lift_frames = True, 1
+                self._off_lift = self._off_prev
                 self._latched = None
-            else:
-                self.buttons.add(self._latched)
-                self.stick = (0.0, 0.0)
+        else:
+            self._lift_frames += 1
+            if abs(dh) < PAD_LIFT_DOWN:
+                self._lifted = False
+                moved = math.hypot(off_s[0] - self._off_lift[0], off_s[1] - self._off_lift[1])
+                near_stick = math.hypot(*off_s) < PAD_LAND_STICK
+                if self._lift_frames < PAD_LIFT_FRAMES:
+                    pass                     # 1-2 frame height noise: ignore completely
+                elif moved >= PAD_LAND_MOVE and not near_stick:
+                    # Came down somewhere else, away from the stick: that is a
+                    # button, held until the thumb lifts again.
+                    self._latched = self._button_name(off_s)
+                elif moved < PAD_LAND_RESWAY or near_stick:
+                    # Put back down on (or beside) the spot it lifted from, or back
+                    # on the stick - including the return from a button: the
+                    # physical spring return. This spot becomes the centre, so
+                    # posture drift never biases a direction, and the thumb coming
+                    # back to the stick can never press the button it was just on
+                    # ("when u press a button it doesnt go back to joystick": the
+                    # landing used to read as a new button direction).
+                    self.rest = (tx, ty, ri, rm, rh)
+                    rx, ry, rh = tx, ty, hgt
+                    self._off_s = (0.0, 0.0)
+                    self._off_lift = (0.0, 0.0)
+                    self._dh_s = 0.0
+                    off_s = self._off_s
+        if self._latched is not None and math.hypot(*off_s) < PAD_LAND_STICK:
+            self._latched = None                 # slid back onto the cap: released
+        if self._lifted and self._lift_frames >= PAD_LIFT_GIVE_UP:
+            # No real button reach lasts this long: the height baseline has drifted
+            # (wrist tilt), and holding the stick dead for the rest of the session is
+            # the worst failure ("when u press a button it doesnt go back to
+            # joystick"). Re-learnt from here, the stick comes back at once.
+            self._lifted = False
+            self._lift_frames = 0
+            self.rest = (self.rest[0], self.rest[1], self.rest[2], self.rest[3], hgt)
+            rh = hgt
+            self._dh_s = 0.0
+        if self._latched is not None:
+            # Button held while the thumb stays on it (released by a lift, above).
+            self.buttons.add(self._latched)
+            self.stick = (0.0, 0.0)
+        elif self._lifted and self._lift_frames >= PAD_LIFT_FRAMES:
+            self.stick = (0.0, 0.0)              # confirmed lift: the spring is out
         else:
             # Stick-only y gain: the palm's wrist->finger axis travels ~0.35 hand
             # sizes against ~0.9 across the palm (measured), so forward/back needs

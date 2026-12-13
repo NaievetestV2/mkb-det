@@ -645,6 +645,44 @@ Replay of `one_players2.jsonl` (9990 frames) under the new model: stick output n
 10.0% (left) / 4.6% (right) of frames with 0.1-0.2 full sign flips per minute and |off| p90
 0.26/0.49 when pushed; presses are only the lift-and-land ones (`/tmp/opencode/replay_pad.py`).
 
+### play21: the chirality sign was the "right moves left"; button -> stick was a state bug
+
+Two live symptoms after play20: "sometimes even when u move right it moves left" and "when u
+press a button it doesnt go back to joystick". Both are code bugs, both now covered by tests.
+
+- **The stick x came from a per-frame palm chirality sign** (`-sign(cross(ay,ax).z)`), which is
+  degenerate exactly in a gamepad grip: the palms are edge-on to the camera, so the 2D cross has
+  p50 only |0.13-0.34| and its sign flips on 4-12% of frames - every flip inverting the whole x
+  axis. The sign is now a property of the HAND SIDE alone (`PadHand._orient`), which is what the
+  anatomy says and what the recordings show: the right hand's index->pinky axis has ax.x median
+  -0.14 (88% of frames negative, i.e. the pinky knuckle is the user's right of the index), the
+  left +0.11. The synth `grip()` helper now builds the MIRRORED (real grip) shape - the flat
+  "palm to camera, fingers up" synth hand above is the presenting pose, so every synthetic
+  gamepad test had been validating the wrong absolute sign.
+- **Button -> stick return was misread as a new press**: lifting off a held button and putting
+  the thumb back on the stick is a landing >=PAD_LAND_MOVE away from the *take-off* spot (which
+  was the button), so it latched the button pointing at the stick and the stick stayed dead.
+  Coming from a button now always means spring return; the landing spot becomes the centre.
+- **The thumb-height lift is the noisiest signal we have** (10-40% of real frames cross the 0.18
+  threshold for 1-2 frames, and 4+ frame runs are common), so nothing it triggers may be
+  destructive: a lift shorter than PAD_LIFT_FRAMES is ignored outright (no zero, no re-centre),
+  a landing within 0.08 of the take-off spot or within 0.10 of the stick just re-centres (a
+  re-centre is harmless if spurious), a press needs >=0.14 of travel, and a lift that lasts
+  longer than PAD_LIFT_GIVE_UP (12 frames ~1.2 s) re-learns the height baseline and gives the
+  stick back - a drifted height baseline can no longer leave the stick dead.
+- Replaying one_players2 through the new model: button-held frames 26.6% -> 0.5-2.1%, press
+  episodes 9 (left) / 19 (right) in 15 min, full-sign stick flips 0-1 per session, and no
+  lift ever reached the give-up cap.
+- **Reference for buttons (researched, not used yet):** every hand-tracking -> controller bridge
+  maps buttons to thumb-to-fingertip PINCHES, not to thumb height - ALVR's "Hand tracking
+  controller bindings" (trigger = thumb+index pinch, Y/B = thumb+middle, X/A = thumb+ring,
+  menu = thumb+little) and UmeFrame do exactly that, and 2D pinch distance is the one landmark
+  measure MediaPipe is reliably good at. Measured on the user's recordings, pinch distances are
+  well separated (thumb->index p1 0.04-0.09, p50 0.48-0.72 hand sizes), so a 3-frame-debounced
+  pinch at ~0.12 is a viable **fallback** for the face buttons / D-pad if the lift-and-land
+  mapping still misbehaves live. Not added now: it would double the ways a button can fire and
+  the lift path needs a fair live test first.
+
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
 - **Multi-person**: `--players 1..4` **launch flag** (default 1 = unchanged; moved from

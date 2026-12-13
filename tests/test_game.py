@@ -879,10 +879,20 @@ def last_state(d):
     return [c for c in d.out if isinstance(c, PadUpdate)][-1].state
 
 
-def grip(thumb=(0.0, 0.0), index="bent", middle=False, ring=False, pinky=False):
+def grip(thumb=(0.0, 0.0), index="bent", middle=False, ring=False, pinky=False,
+         side="right"):
     """A hand holding the imaginary pad: fingers curled, thumb moved by `thumb`
-    (hand sizes, as the user sees it: + x = right, + y = down)."""
+    (hand sizes, as the user sees it: + x = right, + y = down).
+
+    The real grip is MIRRORED relative to the presenting (palm-to-camera) synth
+    hand above: measured on the user's own recordings (one_players2/two_players2)
+    the right hand's pinky knuckle sits image-LEFT of its index knuckle (ax.x
+    median -0.14, 88% of frames) and its thumb tip is image-right of the index
+    (+0.51 hand sizes). The camera never mirrors, so the left hand keeps the
+    unmirrored shape. Tests that check a direction use the side they mean."""
     pts = synth.hand(index=index == "straight", middle=middle, ring=ring, pinky=pinky)
+    if side == "right":
+        pts = [(2 * pts[0][0] - x, y) for x, y in pts]
     size = max(math.dist(pts[0], pts[9]), math.dist(pts[5], pts[17]))
     x, y = pts[4]
     pts[4] = (x - thumb[0] * size, y + thumb[1] * size)         # unmirrored image
@@ -1035,6 +1045,71 @@ def test_landing_where_it_lifted_is_not_a_button():
     d.frame(right=grip(thumb=(0.30, 0)), n=5)                       # land back on it
     assert last_state(d).buttons == set()
     assert (last_state(d).rx, last_state(d).ry) == (0.0, 0.0)       # and that spot is the new centre
+
+
+def test_returning_to_the_stick_after_a_button_never_presses_one():
+    """play20 live: "when u press a button it doesnt go back to joystick". Lifting
+    off a pressed button and putting the thumb back on the stick used to look like a
+    landing >=PAD_LAND_MOVE from the take-off spot (the button spot), so it pressed
+    the button pointing at the stick and the stick stayed dead. Coming from a button
+    must always be a spring return."""
+    d = pad().frame(left=grip(), right=grip(), n=10)
+    d.up(right=grip(), n=4)                                   # lift off the cap
+    d.up(right=grip(thumb=(0.28, 0)), n=4)                    # travel to the B spot
+    d.frame(right=grip(thumb=(0.28, 0)), n=3)                 # press down there: B held
+    assert "b" in last_state(d).buttons
+    d.up(right=grip(thumb=(0.28, 0)), n=4)                    # lift off the button
+    assert last_state(d).buttons == set()
+    d.frame(right=grip(), n=5)                                # and back onto the stick
+    s = last_state(d)
+    assert s.buttons == set()                                 # no button: spring return
+    assert (s.rx, s.ry) == (0.0, 0.0)                         # stick centred again
+    d.frame(right=grip(thumb=(0.30, 0)), n=5)                 # and the stick still works
+    assert last_state(d).rx > 0.5
+
+
+def test_stick_x_is_the_users_right_on_both_hands():
+    """The stick's x is the user's right for each hand. It used to come from a
+    per-frame palm chirality sign, which flips on 4-12% of real frames (palms are
+    edge-on in a gamepad grip: |cross(ay,ax).z| p50 0.13-0.34) and inverted the
+    whole axis ("sometimes even when u move right it moves left"). The hand side
+    alone fixes it: right ax.x median -0.14, left +0.11 on real recordings."""
+    d = pad().frame(left=grip(side="left"), right=grip(), n=10)
+    d.frame(left=grip(side="left", thumb=(0.30, 0)), right=grip(thumb=(0.30, 0)), n=10)
+    s = last_state(d)
+    assert s.lx > 0.5 and s.rx > 0.5                    # both hands: push right = right
+    d.frame(left=grip(side="left", thumb=(-0.30, 0)), right=grip(thumb=(-0.30, 0)), n=10)
+    s = last_state(d)
+    assert s.lx < -0.5 and s.rx < -0.5                  # and the other way round
+
+
+def test_one_frame_of_height_noise_does_not_drop_the_stick():
+    """The thumb-height signal is the noisiest thing we have: 10-40% of real frames
+    cross the lift threshold for a frame or two. A short blip must not spring the
+    stick back nor move the centre (play20: the stick "moves then stops")."""
+    d = pad().frame(left=grip(), right=grip(), n=10)
+    d.frame(right=grip(thumb=(0.30, 0)), n=5)
+    assert last_state(d).rx > 0.5
+    d.up(right=grip(thumb=(0.30, 0)), n=1)                    # one noisy frame
+    assert last_state(d).rx > 0.5                             # stick untouched
+    d.frame(right=grip(thumb=(0.30, 0)), n=5)                 # back down on the same spot
+    assert last_state(d).rx > 0.5 and last_state(d).buttons == set()
+
+
+def test_a_lift_that_never_ends_gives_the_stick_back():
+    """A button reach is a short gesture. If the thumb reads "lifted" for over a
+    second it is wrist tilt against a stale height baseline, not a reach - holding
+    the stick dead for the rest of the session is the worst failure (play20:
+    "when u press a button it doesnt go back to joystick"), so the baseline is
+    re-learnt and the stick comes back."""
+    d = pad().frame(left=grip(), right=grip(), n=10)
+    d.frame(right=grip(thumb=(0.30, 0)), n=5)                # stick pushed and settled
+    assert last_state(d).rx > 0.5
+    d.up(right=grip(thumb=(0.30, 0)), n=2)                   # short blip: stick untouched
+    assert last_state(d).rx > 0.5
+    d.up(right=grip(thumb=(0.30, 0)), n=16)                   # ...but it never comes down
+    assert last_state(d).rx > 0.5                             # stick alive again
+    assert last_state(d).buttons == set()
 
 
 def test_gamepad_face_does_nothing_and_finish_is_neutral():
