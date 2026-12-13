@@ -73,15 +73,15 @@ class PadView(tk.Frame):
                                           outline=DARK, fill=BODY_L)
             cv.create_text(*(ox + x1 + 38, 47), text=label, fill=DARK,
                            font=("TkDefaultFont", 9, "bold"))
-        # grips bulging below the body (drawn first; the body covers their tops)
-        for gx in (44, 238):
-            cv.create_oval(*(ox + gx, 146, ox + gx + 58, 214), fill=BODY_L, outline=DARK, width=2)
-        # white shell silhouette (smooth polygon, concave bottom centre)
-        body = [(40, 92), (58, 54), (104, 38), (236, 38), (282, 54), (300, 92),
-                (304, 138), (284, 196), (246, 212), (210, 174), (130, 174),
-                (94, 212), (56, 196), (36, 138)]
-        cv.create_polygon(*[c for x, y in body for c in (ox + x, y)],
-                          smooth=True, fill=BODY_L, outline=DARK, width=2)
+        # two shells (left/right halves, as held in each hand) + centre bridge
+        cv.create_rectangle(*(ox + 158, 68, ox + 182, 122), fill=BODY_L, outline=DARK, width=2)
+        left_shell = [(40, 92), (58, 54), (120, 38), (150, 44), (158, 90),
+                      (152, 150), (128, 196), (94, 212), (56, 196), (36, 138)]
+        right_shell = [(300, 92), (282, 54), (220, 38), (190, 44), (182, 90),
+                       (188, 150), (212, 196), (246, 212), (284, 196), (304, 138)]
+        for shell in (left_shell, right_shell):
+            cv.create_polygon(*[c for x, y in shell for c in (ox + x, y)],
+                              smooth=True, fill=BODY_L, outline=DARK, width=2)
         # sticks: base ring + travelling cap (coords rewritten live)
         for key, (cx, cy) in (("ls", _LS_C), ("rs", _RS_C)):
             x, y = at(cx, cy)
@@ -99,21 +99,20 @@ class PadView(tk.Frame):
         }
         # face buttons (right cluster: Y top, B right, A bottom, X left)
         it["buttons"] = {}
-        for name, bx, by in (("y", 260, 64), ("b", 288, 96), ("a", 260, 128), ("x", 224, 96)):
+        for name, bx, by in (("y", 260, 64), ("b", 286, 96), ("a", 260, 128), ("x", 224, 96)):
             x, y = at(bx, by)
             it["buttons"][name] = cv.create_oval(x - 13, y - 13, x + 13, y + 13,
                                                  outline=DARK, fill=BODY_L)
             cv.create_text(x, y, text=name.upper(), fill=DARK,
                            font=("TkDefaultFont", 9, "bold"))
-        # centre buttons: Back / Guide / Start
-        for key, cx, label, r in (("back", 142, "Back", 8), ("guide", 170, "mkb", 14),
-                                  ("start", 198, "Start", 8)):
-            x, y = at(cx, 84 if key == "guide" else 92)
-            it[key] = cv.create_oval(x - r, y - r, x + r, y + r, outline=DARK, fill=BODY_L)
-            if key == "guide":
-                cv.create_text(x, y, text=label, fill=DARK, font=("TkDefaultFont", 8, "bold"))
-            else:
-                cv.create_text(x, y - 16, text=label, fill=DARK, font=("TkDefaultFont", 7))
+        # centre buttons on the bridge: Guide big, Back/Start small below it
+        gx, gy = at(170, 86)
+        it["guide"] = cv.create_oval(gx - 13, gy - 13, gx + 13, gy + 13,
+                                     outline=DARK, fill=BODY_L)
+        cv.create_text(gx, gy, text="mkb", fill=DARK, font=("TkDefaultFont", 8, "bold"))
+        for key, cx in (("back", 163), ("start", 177)):
+            x, y = at(cx, 112)
+            it[key] = cv.create_oval(x - 6, y - 6, x + 6, y + 6, outline=DARK, fill=BODY_L)
         # grip annotations (always visible - they teach the mapping)
         cv.create_text(*at(170, 216),
                        text="thumb = stick · squeeze middle = LT/RT · press index = LB/RB",
