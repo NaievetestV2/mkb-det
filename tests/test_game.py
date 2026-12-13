@@ -919,11 +919,11 @@ def test_steady_thumb_recentres_a_biased_rest():
 def test_gamepad_thumbs_are_the_sticks():
     d = pad().frame(left=grip(), right=grip(), n=10)            # rest learnt
     assert last_state(d) == NEUTRAL
-    d.frame(left=grip(thumb=(0, -0.10)), right=grip(thumb=(0.10, 0)), n=1)   # at full stick travel
+    d.frame(left=grip(thumb=(0, -0.10)), right=grip(thumb=(0.10, 0)), n=10)   # at full stick travel
     s = last_state(d)
-    # abs=0.02: rest auto-centring creeps the centre 1% on the first in-neighbourhood frame
-    assert (s.lx, s.ly) == (pytest.approx(0, abs=1e-6), pytest.approx(-1, abs=0.02))
-    assert (s.rx, s.ry) == (pytest.approx(1, abs=0.02), pytest.approx(0, abs=1e-6))
+    # abs=0.03: rest auto-centring creeps the centre slightly on held frames
+    assert (s.lx, s.ly) == (pytest.approx(0, abs=1e-6), pytest.approx(-1, abs=0.03))
+    assert (s.rx, s.ry) == (pytest.approx(1, abs=0.03), pytest.approx(0, abs=1e-6))
 
 
 def test_gamepad_small_thumb_wobble_is_ignored():
@@ -950,14 +950,14 @@ def test_thumb_lift_and_press_is_face_and_dpad_buttons():
     reads 0 while pressing); thumb back at centre releases it. Left same ->
     D-pad. Open hand still gives Start."""
     d = pad().frame(left=grip(), right=grip(), n=10)
-    d.frame(right=grip(thumb=(0.25, 0)), n=2)                       # reach out: stick saturated, no press yet
+    d.frame(right=grip(thumb=(0.25, 0)), n=8)                       # reach out: stick saturated, no press yet
     assert "b" not in last_state(d).buttons
     d.frame(right=grip(thumb=(0.12, 0)), n=2)                       # retract = press down: B
     s = last_state(d)
     assert "b" in s.buttons and s.rx == 0.0
     d.frame(right=grip(thumb=(0.05, 0)), n=2)                       # back on the stick: released
     assert "b" not in last_state(d).buttons
-    d.frame(left=grip(thumb=(-0.20, -0.30)), right=grip(), n=2)     # left thumb reaches up-left...
+    d.frame(left=grip(thumb=(-0.20, -0.30)), right=grip(), n=8)     # left thumb reaches up-left...
     d.frame(left=grip(thumb=(-0.10, -0.16)), n=2)                   # ...retracts: D-pad up
     s = last_state(d)
     assert "up" in s.buttons and "b" not in s.buttons

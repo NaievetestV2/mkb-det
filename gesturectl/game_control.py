@@ -677,6 +677,8 @@ class PadHand:
         self._reach = 0.0                       # furthest thumb offset this excursion
         self._reach_vec = (0.0, 0.0)            # offset direction at that furthest reach
         self._latched: str | None = None        # button latched at press time (no mid-press flicker)
+        self._off_s = (0.0, 0.0)                # smoothed thumb offset (jitter otherwise flicks stick/buttons)
+        self._prev_mag_s = 0.0                  # last frame's smoothed magnitude (retract velocity)
         self._prev_thumb: tuple[float, float] | None = None   # last frame's thumb (steadiness)
 
     def recalibrate(self) -> None:
@@ -685,6 +687,8 @@ class PadHand:
         self._reach = 0.0
         self._reach_vec = (0.0, 0.0)
         self._latched = None
+        self._off_s = (0.0, 0.0)
+        self._prev_mag_s = 0.0
         self._prev_thumb = None
 
     @staticmethod
@@ -701,6 +705,8 @@ class PadHand:
             self._reach = 0.0
             self._reach_vec = (0.0, 0.0)
             self._latched = None
+            self._off_s = (0.0, 0.0)
+            self._prev_mag_s = 0.0
             self._prev_thumb = None
             return
         tx, ty = self.thumb(p)
@@ -748,20 +754,28 @@ class PadHand:
             self.rest = (rx, ry, ri, rm)
             off = (-(tx - rx), ty - ry)
             mag = math.hypot(*off)
-        if mag >= self._reach:
-            self._reach, self._reach_vec = mag, off
-        if mag < 0.08:
+        # Smooth the offset: raw thumb jitter otherwise flicks the stick and
+        # re-triggers presses (play18 live: buttons fired ~80% of frames).
+        self._off_s = (self._off_s[0] + (off[0] - self._off_s[0]) * 0.6,
+                       self._off_s[1] + (off[1] - self._off_s[1]) * 0.6)
+        off_s = self._off_s
+        mag_s = math.hypot(*off_s)
+        if mag_s >= self._reach:
+            self._reach, self._reach_vec = mag_s, off_s
+        if mag_s < 0.08:
             self._reach = 0.0                   # thumb back on the stick: reach/latch reset
             self._reach_vec = (0.0, 0.0)
             self._latched = None
-        pressing = (mag > PAD_BUTTON_OFFSET and self._reach >= PAD_PRESS_REACH
-                    and self._reach - mag > PAD_PRESS_RETRACT)
-        if pressing:
-            if self._latched is None:           # direction at furthest reach, held all press
-                self._latched = self._button_name(self._reach_vec)
+        trigger_now = (mag_s > PAD_BUTTON_OFFSET and self._reach >= PAD_PRESS_REACH
+                       and self._reach - mag_s > PAD_PRESS_RETRACT
+                       and self._prev_mag_s - mag_s > 0.02)   # actually retracting, not wobbling
+        self._prev_mag_s = mag_s
+        if trigger_now and self._latched is None:
+            self._latched = self._button_name(self._reach_vec)   # direction at furthest reach
+        if self._latched is not None and mag_s >= 0.08:   # held until the thumb returns to centre
             self.buttons.add(self._latched)
         else:
-            if thumb_speed < 0.01 and mag >= c.stick_range:
+            if thumb_speed < 0.01 and mag >= c.stick_deadzone * 2:
                 # Slow re-centring: a thumb held steady off-centre becomes the
                 # centre over ~400 frames (startup rest can be biased vs play
                 # posture by ~1 hand size - play18 recording). Deliberate moving
@@ -769,8 +783,11 @@ class PadHand:
                 rx += (tx - rx) * 0.0025
                 ry += (ty - ry) * 0.0025
                 self.rest = (rx, ry, ri, rm)
-                off = (-(tx - rx), ty - ry)
-            self.stick = stick_vector(off, c.stick_deadzone, c.stick_range)
+            # Stick-only up-gain: forward pushes project small in 2D (foreshortening),
+            # so up gets 1.3x for the stick vector only - press reach/direction above
+            # still use the raw smoothed offset, so Y does not fire more easily.
+            stick_off = (off_s[0], off_s[1] * 1.3 if off_s[1] < 0 else off_s[1])
+            self.stick = stick_vector(stick_off, c.stick_deadzone, c.stick_range)
         # trigger: middle finger pressing into the grip (analogue by extra bend)
         bend_m = curl_m - rm
         if bend_m > PAD_TRIGGER_DEAD:

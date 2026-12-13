@@ -564,6 +564,16 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   slow adapt 0.004→0.0025, press reach/retract 0.20/0.07→0.24/0.10, and the
   pressed button is latched from the reach-peak direction until the thumb
   returns to centre.
+- **Physical-pad labeled recording (user idea):** replaying the first attempt
+  (pad presented to the camera, unlabeled order) was chaotic — rest learnt
+  mid-raise. The reliable version: user holds a real DualShock-style pad in
+  play grip while `tools/record_pad.py` timestamps its evdev inputs on the
+  same monotonic clock as the landmark recording, synced offline by
+  cross-correlation. Also found/fixed in the same round: slow re-centring had
+  a dead band (its gate was ≥stick_range while the fast gate was <2×deadzone,
+  leaving mag≈0.10 un-adapted and saturated; slow gate now ≥2×deadzone), and
+  thumb offsets are smoothed (0.6) with presses velocity-gated to actual
+  retract motion.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
