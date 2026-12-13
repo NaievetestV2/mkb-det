@@ -113,8 +113,8 @@ def main() -> int:
                    help="always run the prompt script (default: only when no pad)")
     p.add_argument("--no-guided", action="store_true", help="never prompt")
     p.add_argument("--camera", type=int, default=0)
-    p.add_argument("--width", type=int, default=640)
-    p.add_argument("--height", type=int, default=480)
+    p.add_argument("--width", type=int, default=1280)    # same as the gamepad mode in
+    p.add_argument("--height", type=int, default=720)    # main.py: train on what the app sees
     p.add_argument("--models", default="models")
     p.add_argument("--countdown", type=float, default=5.0)
     p.add_argument("--players", type=int, default=1)
@@ -174,8 +174,11 @@ def main() -> int:
         btns.flush()
 
     print("recording - Ctrl+C to stop")
+    print("both hands holding the pad must be IN the frame (pad up at chest height) -")
+    print("a pad in your lap is below the camera (lab1: 0 hands in 1564 frames)")
     mark("rest")
     frames, next_prompt, prompt_at = 0, 0, 0.0
+    hands_seen, status_at = 0, 0.0
     if guided:
         prompt_at = time.monotonic()
     try:
@@ -187,6 +190,13 @@ def main() -> int:
             obs = detector.detect(frame, t)
             recorder.write(t, (frame.shape[1], frame.shape[0]), obs)
             frames += 1
+            hands_seen += bool(obs.hands)
+            if t - status_at >= 5.0:                    # hands below the frame must be
+                status_at = t                           # visible HERE, not at eval time
+                pct = 100 * hands_seen / max(1, frames)
+                print(f"  [{t:6.1f}s] hands in frame: {pct:.0f}% of frames"
+                      + ("" if pct >= 50 else
+                         "  <-- raise both hands holding the pad into the frame!"))
             if guided and next_prompt < len(GUIDED) and time.monotonic() >= prompt_at:
                 label, dur = GUIDED[next_prompt]
                 mark(label)
@@ -212,7 +222,12 @@ def main() -> int:
             pass
         btns.close()
         recorder.close()
-    print(f"\ndone: {frames} frames, {reader.count if reader else 0} pad events")
+    pct = 100 * hands_seen / max(1, frames)
+    print(f"\ndone: {frames} frames ({pct:.0f}% with hands), "
+          f"{reader.count if reader else 0} pad events")
+    if pct < 50:
+        print("WARNING: most frames have no hands - this take cannot be evaluated. "
+              "Retake with the pad held up in the frame.")
     print(f"now: python tools/pad_eval.py {a.out}")
     return 0
 

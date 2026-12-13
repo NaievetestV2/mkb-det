@@ -164,3 +164,35 @@ def test_record_labels_module_imports_and_lists_its_axes():
     import record_labels
     assert record_labels._axis_ranges(None) == {}
     assert "GUIDED" in dir(record_labels)
+
+
+def test_pad_eval_warns_when_the_hands_were_never_in_frame(tmp_path, monkeypatch, capsys):
+    """lab1 burned a whole take: the pad was in the user's lap, so the landmark
+    file held a face and zero hands, and the eval printed 14 meaningless rows.
+    The eval must say that first, in words."""
+    frames = [_frame(i * DT) for i in range(30)]              # no hands at all
+    labels = [{"t0": 0.0}, {"t": 0.0, "mark": "rest"},
+              {"t": 1.0, "mark": "a"}, {"t": 2.0, "mark": "rest"}]
+    prefix = tmp_path / "take"
+    _write(prefix, frames, labels)
+    out = _run(monkeypatch, capsys, prefix)
+    assert "hands in frame: left 0%" in out and "right 0%" in out
+    assert "never in the frame" in out
+
+
+def test_pad_eval_scores_triggers_from_the_trigger_floats(tmp_path, monkeypatch, capsys):
+    """lt/rt are analogue values, never members of PadState.buttons - scoring them
+    from .buttons made them read 0 forever. A take whose middle finger presses
+    (the synth grip's trigger gesture) must show app rt frames > 0."""
+    frames = []
+    for i in range(60):
+        pressed = 30 <= i < 50
+        frames.append(_frame(i * DT,
+                             right=grip() if pressed else grip(middle=True)))
+    labels = [{"t0": 0.0}, {"t": 0.0, "mark": "rest"},
+              {"t": 3.0, "mark": "rt"}, {"t": 5.0, "mark": "rest"}]
+    prefix = tmp_path / "take"
+    _write(prefix, frames, labels)
+    out = _run(monkeypatch, capsys, prefix)
+    row = [ln for ln in out.splitlines() if ln.strip().startswith("rt ")]
+    assert row and int(row[0].split()[2]) > 0, out          # app column is not 0

@@ -733,6 +733,15 @@ that loop first, because guessing the press mapping again is exactly what has fa
 - Not done yet, and deliberately so: switching the face buttons/D-pad to ALVR-style pinches.
   The take from the user decides it - the tool ranks pinch vs curl vs lift on *their* hands,
   then the mapping changes once, with numbers before and after.
+- **lab1 (first user take): framing, not the pad.** 1,564 frames, pad events perfect
+  (sticks pushed 818/340 frames), but **zero hands in any frame** - face 97%, pad held in
+  the lap below the camera, so every measure was empty and the eval printed 14 meaningless
+  rows. Face buttons were also ~0.5 s taps. Fixes: `record_labels` defaults to the app's
+  1280x720, prints `hands in frame: X%` every 5 s and warns at the end; `pad_eval` prints
+  per-hand presence + a named warning, the stick report distinguishes pad-pushed/app-still,
+  and lt/rt are now scored from the trigger floats (they are analogue, never in
+  `PadState.buttons`, so they read 0 forever). Retake protocol: pad up at chest height, both
+  hands in frame, each button held 2-3 s.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

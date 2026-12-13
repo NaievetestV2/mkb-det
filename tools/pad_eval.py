@@ -330,14 +330,17 @@ def stick_report(frames, labels, states):
         if not sx or not sy:
             continue
         agree = defaultdict(int)
-        n = 0
+        n = pushed = app_any = 0
         for (t, _size, _obs), st in zip(frames, states):
             px = normalise(axis_at(sx, t), labels.axes.get(cx))
             py = normalise(axis_at(sy, t), labels.axes.get(cy))
-            if px is None or py is None or math.hypot(px, py) < 0.5:
-                continue
             ax, ay = getattr(st, "lx" if side == "left" else "rx"), \
                 getattr(st, "ly" if side == "left" else "ry")
+            if abs(ax) >= 0.15 or abs(ay) >= 0.15:
+                app_any += 1
+            if px is None or py is None or math.hypot(px, py) < 0.5:
+                continue
+            pushed += 1
             if abs(ax) < 0.15 and abs(ay) < 0.15:      # app had no stick to compare
                 continue
             n += 1
@@ -348,8 +351,14 @@ def stick_report(frames, labels, states):
                 agree["y"] += 1 if (ay > 0) == (py > 0) else 0
                 agree["ny"] += 1
         if not n:
-            print(f"  {side:5}: the pad's stick was never pushed (or the app's never "
-                  f"moved) - cannot judge")
+            if not pushed:
+                why = "the pad's stick was never pushed past half"
+            elif not app_any:
+                why = (f"the pad's stick was pushed on {pushed} frames but the app's "
+                       f"stick never moved - are the hands in the frame? (see above)")
+            else:
+                why = "the two sticks were never pushed at the same time"
+            print(f"  {side:5}: cannot judge - {why}")
             continue
         xs = f"{100 * agree['x'] / agree['nx']:3.0f}%" if agree["nx"] else " n/a"
         ys = f"{100 * agree['y'] / agree['ny']:3.0f}%" if agree["ny"] else " n/a"
@@ -432,13 +441,32 @@ def main() -> int:
           f"({len(frames) / max(dur, 1e-6):.1f} fps), labels from "
           f"{'the pad' if labels.from_pad else 'the guided script'}, lag {lag:+.2f} s")
 
+    # Hands in frame: a pad held in the lap records perfectly and evaluates to
+    # nothing (lab1: face 97%, hands 0%) - say so up front instead of 14 empty rows.
+    seen = {s: sum(1 for _t, _sz, obs in frames if obs.hands.get(s)) for s in ("left", "right")}
+    total = max(1, len(frames))
+    print(f"hands in frame: left {100 * seen['left'] / total:.0f}%   "
+          f"right {100 * seen['right'] / total:.0f}%")
+    for s in ("left", "right"):
+        if seen[s] < total * 0.10:
+            print(f"WARNING: the {s} hand is (almost) never in the frame - hold the pad up "
+                  f"at chest height, both hands visible, and retake. The {s}-side rows "
+                  f"below are meaningless on this take.")
+
     stick_report(frames, labels, states)
 
     print("\ncurrent mapper vs the pad:")
     print(f"  {'button':6} {'truth':>7} {'app':>7} {'prec':>6} {'recall':>6}")
     for name in ALL_BUTTONS:
         ys = [name in tr for tr in truth]
-        pred = [name in st.buttons for st in states]
+        # lt/rt are analogue trigger values, never members of PadState.buttons:
+        # without this they would score 0 forever. 0.05 = past the trigger dead zone.
+        if name == "lt":
+            pred = [st.lt > 0.05 for st in states]
+        elif name == "rt":
+            pred = [st.rt > 0.05 for st in states]
+        else:
+            pred = [name in st.buttons for st in states]
         tp = sum(1 for y, p in zip(ys, pred) if y and p)
         fp = sum(1 for y, p in zip(ys, pred) if p and not y)
         fn = sum(1 for y, p in zip(ys, pred) if y and not p)
