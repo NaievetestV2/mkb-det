@@ -794,6 +794,22 @@ that loop first, because guessing the press mapping again is exactly what has fa
   ~0.8 s at 10 fps). Lab4 replaying under the looser gates fires more buttons (its
   thumb-to-curled-fingertip style mostly registers via contact, finger identity still
   weak) - lab5 extend-style remains the tuning take.
+- **gay.jsonl live: "left stick only goes top right, right stick only goes top left" +
+  pinch over-firing.** Replay showed the startup-learnt centre sat ~0.37 hand sizes off the
+  right thumb's play spot (constant full-left/up bias) and NEVER corrected: landings were
+  rejected because the thumb travels 0.09-0.49 hand sizes during lifts (moved>=RESWAY and
+  not near-centre -> no recentre by design), most lifts outlasted the height give-up (which
+  ended the lift state, so the landing was never processed), and the pinch_near guard
+  (0.35) blocked the rest. Fixes: landings after a give-up still count (judged against the
+  pre-lift height reference, since the give-up relearns rh to the lifted height); a
+  *travelled* landing (>=0.08) recentres (rate-limited 25f) - that IS the user's
+  "put it down, that's centre" model; same-spot landings need a >=5-frame clear lift +
+  50f rate limit (separates deliberate push-release from height noise during a held push);
+  pinch_near guard tightened to true contact (0.20). Pinch gates tightened too
+  (ENTER index .26/middle .36/ring .46/pinky .55, CONTACT .20; latched 20% -> 12-13% of
+  gay frames). Gay replay after fixes: centre moves 3x/5x, raw offset medians ~0.00 both
+  hands, stick quadrants spread all directions. Regression tests:
+  `test_a_landing_after_the_give_up_still_recentres` (+ landing-rule updates).
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

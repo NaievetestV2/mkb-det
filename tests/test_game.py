@@ -1105,15 +1105,30 @@ def test_pinch_needs_extension_or_true_contact():
     fingers looks like that) must not fire - the fingertip has to be extended out
     to meet the thumb, or the tips must truly touch."""
     d = pad().frame(left=grip(), right=grip(), n=10)
-    near = grip()                                       # thumb 0.28 hand sizes from the
+    near = grip()                                       # thumb 0.24 hand sizes from the
     size = max(math.dist(near[0], near[9]), math.dist(near[5], near[17]))
-    near[4] = (near[8][0] + 0.28 * size, near[8][1])    # bent index tip, thumb near it
+    near[4] = (near[8][0] + 0.24 * size, near[8][1])    # bent index tip, thumb near it
     d.frame(right=near, n=4)
     assert "a" not in last_state(d).buttons             # near + curled: no press
     ext = grip(index="straight")                        # index extended toward the thumb...
-    ext[4] = (ext[8][0] + 0.28 * size, ext[8][1])       # ...thumb the same 0.28 away
+    ext[4] = (ext[8][0] + 0.24 * size, ext[8][1])       # ...thumb the same 0.24 away
     d.frame(right=ext, n=4)
     assert "a" in last_state(d).buttons                 # extended: press fires
+
+
+def test_a_landing_after_the_give_up_still_recentres():
+    """gay.jsonl live: "right stick only goes top left" - the centre learnt at
+    startup sat 0.37 hand sizes off the play spot and NEVER corrected, because
+    most lifts outlasted the height give-up (which ends the lift state) and the
+    eventual landing was then never processed. A landing after a give-up still
+    recentres on the spot it came down on."""
+    d = pad().frame(left=grip(), right=grip(), n=10)
+    d.frame(right=grip(thumb=(0.30, 0)), n=5)               # thumb pushed right (play spot)
+    assert last_state(d).rx > 0.5
+    d.up(right=grip(thumb=(0.30, 0)), n=16)                 # lift held past the give-up...
+    assert last_state(d).rx > 0.5                           # ...stick back via give-up relearn
+    d.frame(right=grip(thumb=(0.30, 0)), n=6)               # thumb comes down on the same spot
+    assert (last_state(d).rx, last_state(d).ry) == (0.0, 0.0)   # and that spot is the centre now
 
 
 def test_a_hard_stick_push_releases_a_loose_pinch():
@@ -1155,7 +1170,7 @@ def test_landing_where_it_lifted_is_not_a_button():
     on the same spot (the real spring return), so no button may fire there."""
     d = pad().frame(left=grip(), right=grip(), n=10)
     d.frame(right=grip(thumb=(0.30, 0)), n=5)
-    d.up(right=grip(thumb=(0.30, 0)), n=3)                          # lift while still pushed out
+    d.up(right=grip(thumb=(0.30, 0)), n=7)                          # lift while still pushed out (clear lift)
     d.frame(right=grip(thumb=(0.30, 0)), n=5)                       # land back on it
     assert last_state(d).buttons == set()
     assert (last_state(d).rx, last_state(d).ry) == (0.0, 0.0)       # and that spot is the new centre

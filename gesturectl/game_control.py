@@ -84,10 +84,14 @@ PAD_LAND_MOVE = 0.14              # landing closer than this to the take-off spo
                                   # (buttons are pinches now - lab3/lab4); the centre stays.
 PAD_LAND_RESWAY = 0.08            # a landing within this of the take-off spot is the same
                                   # spot (deliberate push-and-release spring return)
-PAD_RECENTRE_MIN = 25             # min frames between same-spot recentres (~2.5 s at 10 fps):
-                                  # height noise during a held push must not keep zeroing
-                                  # the stick or walking its centre
+PAD_RECENTRE_MIN = 25             # min frames between travelled-landing recentres (~2.5 s
+                                  # at 10 fps): height noise during a held push must not
+                                  # keep zeroing the stick or walking its centre
 PAD_RECENTRE_STICK_MIN = 10       # min frames between on-cap recentres
+PAD_RECENTRE_SAME_MIN = 50        # min frames between same-spot recentres, and a same-spot
+                                  # landing additionally needs a >=5-frame clear lift: a
+                                  # 1-3 frame height blip during a held push lands on the
+                                  # same spot too, and must not zero the stick
 PAD_LAND_STICK = 0.10             # inside this of the centre the thumb is back on the stick
 PAD_STICK_Y_GAIN = 1.5            # the palm's wrist->finger axis travels ~0.35 hand sizes
                                   # against ~0.9 across the palm (measured), so y is boosted
@@ -680,7 +684,7 @@ PAD_BUMPER_ADAPT = 0.01   # per-frame share of the index-curl baseline that foll
                           # because the index rest learnt at startup stayed below the grip
                           # the hand settled into
 PINCH_TIPS = {"index": 8, "middle": 12, "ring": 16, "pinky": 20}
-PINCH_ENTER = {"index": 0.30, "middle": 0.42, "ring": 0.52, "pinky": 0.58}
+PINCH_ENTER = {"index": 0.26, "middle": 0.36, "ring": 0.46, "pinky": 0.55}
                           # thumb-tip to fingertip distance (hand sizes) that can start
                           # a pinch per finger (lab4 medians, WORLD landmarks: instructed
                           # pinches 0.18 index / 0.32 middle / 0.43 ring / 0.52 pinky vs
@@ -690,7 +694,7 @@ PINCH_EXTEND = 10.0       # degrees: a pinch candidate finger must ALSO be exten
                           # unless the tips truly touch (PINCH_CONTACT) - stick pushes
                           # move the thumb near curled fingertips without extending any
                           # finger (lab4), and that must not fire buttons
-PINCH_CONTACT = 0.26      # hand sizes: true fingertip contact needs no extension and
+PINCH_CONTACT = 0.20      # hand sizes: true fingertip contact needs no extension and
                           # fires on the first frame (fast presses, no debounce wait)
 PINCH_STICK_OVERRIDE = 0.38  # thumb offset (hand sizes) past which a deliberate stick
                              # push releases a latched pinch (unless truly touching):
@@ -812,6 +816,11 @@ class PadHand:
         self._since_recentre = 999              # frames since the stick centre last moved:
                                                 # spurious height-noise landings must not walk
                                                 # the centre (lab4: 14+ recentres in 85 s)
+        self._await_landing = False             # a give-up ended a lift early: the landing
+                                                # still counts when the thumb comes down
+        self._await_rh = 0.0                    # pre-lift height reference for that landing
+                                                # (the give-up relearns rh to the lifted
+                                                # height, so dh alone reads 0 while still up)
         self._off_s = (0.0, 0.0)                # smoothed thumb offset (jitter otherwise flicks
         self._dh_s = 0.0                        # the stick and fires presses - play18 live)
         self._trig_base = 0.0                   # extra middle-curl degrees learnt as grip
@@ -846,6 +855,7 @@ class PadHand:
         self._off_lift = (0.0, 0.0)
         self._pinch_finger, self._pinch_count = None, 0
         self._since_recentre = 999
+        self._await_landing = False
         self._off_s = (0.0, 0.0)
         self._dh_s = 0.0
         self._trig_base = 0.0
@@ -869,6 +879,7 @@ class PadHand:
             self._lift_frames = 0
             self._off_lift = (0.0, 0.0)
             self._pinch_finger, self._pinch_count = None, 0
+            self._await_landing = False
             self._off_s = (0.0, 0.0)
             self._dh_s = 0.0
             self._bend_s = 0.0
@@ -945,7 +956,7 @@ class PadHand:
                         if self._pinch_finger and (self._pinch_count >= PINCH_DEBOUNCE
                                                    or dists[self._pinch_finger] < PINCH_CONTACT)
                         else None)
-        pinch_near = min(dists.values()) < 0.35     # thumb at a fingertip, not a stick landing
+        pinch_near = min(dists.values()) < PINCH_CONTACT   # thumb AT a fingertip, not landing
         # unmirrored camera: thumb moving to the user's right = image left, and the
         # palm's index->pinky axis already points that way (see _orient above).
         # off: x+ = user's right, y+ = down (image), in hand sizes from the stick centre.
@@ -965,7 +976,7 @@ class PadHand:
         if pinch_button is not None:
             pass                     # thumb busy pinching: no lift tracking, no recentre -
                                      # a fingertip is not a stick-cap landing spot
-        elif not self._lifted:
+        elif not self._lifted and not self._await_landing:
             if abs(dh) > PAD_LIFT_UP:
                 # Thumb left the cap: the real stick springs back (play18 live: "the
                 # stick resets after u lift finger up, ur hand is level or goes on a
@@ -975,9 +986,19 @@ class PadHand:
                 self._lifted, self._lift_frames = True, 1
                 self._off_lift = self._off_prev
         else:
-            self._lift_frames += 1
-            if abs(dh) < PAD_LIFT_DOWN:
+            # Lifted, or awaiting the landing after a give-up ended the lift early
+            # (measuring gay.jsonl: most lifts pass the give-up before the thumb
+            # comes down, and the landing then never recentred - the centre stayed
+            # biased for the whole session: "right stick only goes top left").
+            if self._lifted:
+                self._lift_frames += 1
+            awaiting = self._await_landing and not self._lifted
+            landed = abs(hgt - self._await_rh) < PAD_LIFT_DOWN if awaiting \
+                else abs(dh) < PAD_LIFT_DOWN
+            if landed:
+                was_await = awaiting
                 self._lifted = False
+                self._await_landing = False
                 moved = math.hypot(off_s[0] - self._off_lift[0], off_s[1] - self._off_lift[1])
                 near_stick = math.hypot(*off_s) < PAD_LAND_STICK
 
@@ -998,18 +1019,28 @@ class PadHand:
                     self._since_recentre = 0
                     off_s = self._off_s
 
-                if self._lift_frames < PAD_LIFT_FRAMES or pinch_near:
+                if (self._lift_frames < PAD_LIFT_FRAMES and not was_await) or pinch_near:
                     pass                     # height noise, or a fingertip: centre stays
+                elif moved >= PAD_LAND_RESWAY and self._since_recentre >= PAD_RECENTRE_MIN:
+                    recentre()               # travelled landing: the user put the thumb
+                                             # down somewhere deliberate (gay.jsonl: most
+                                             # landings travel 0.09-0.49 hand sizes) - that
+                                             # spot is the new centre, biases and all fixed
                 elif near_stick and self._since_recentre >= PAD_RECENTRE_STICK_MIN:
                     recentre()               # back on the cap: centre follows small drift
-                elif moved < PAD_LAND_RESWAY and self._since_recentre >= PAD_RECENTRE_MIN:
+                elif (moved < PAD_LAND_RESWAY and self._since_recentre >= PAD_RECENTRE_SAME_MIN
+                      and (self._lift_frames >= 5 or was_await)):
                     recentre()               # deliberate push-and-release on the same spot
+                                             # (long clear lift separates it from noise)
         if self._lifted and self._lift_frames >= PAD_LIFT_GIVE_UP:
             # No real button reach lasts this long: the height baseline has drifted
             # (wrist tilt), and holding the stick dead for the rest of the session is
             # the worst failure ("when u press a button it doesnt go back to
-            # joystick"). Re-learnt from here, the stick comes back at once.
+            # joystick"). Re-learnt from here, the stick comes back at once - but the
+            # landing still counts when the thumb comes down (see _await_landing).
             self._lifted = False
+            self._await_landing = True
+            self._await_rh = rh
             self._lift_frames = 0
             self.rest = (self.rest[0], self.rest[1], self.rest[2], self.rest[3], hgt,
                          self.rest[5], self.rest[6])
@@ -1060,8 +1091,9 @@ class PadHand:
         if bend_i > 0:
             self._bump_base += bend_i * PAD_BUMPER_ADAPT
         # open hand -> Start/Back (config "open" entry names the button). Suppressed
-        # while pinching: extending a finger to meet the thumb can read as "open".
-        if pinch_button is None and all(self.pose.state[1:]):
+        # while pinching or at a fingertip: extending a finger to meet the thumb
+        # can read as "open" (back fired 8.9% of gay.jsonl).
+        if pinch_button is None and not pinch_near and all(self.pose.state[1:]):
             self.buttons.add(self.fingers.get(
                 "open", "back" if self.side == "left" else "start"))
             self.trigger = 0.0
