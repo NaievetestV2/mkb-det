@@ -45,11 +45,13 @@ def find_pad(prefer: str | None = None):
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("out", type=Path, help="output JSONL path")
+    p.add_argument("out", nargs="?", type=Path, help="output JSONL path (not needed for --list)")
     p.add_argument("--device", default=None,
                    help="evdev path or name substring (default: auto-detect)")
     p.add_argument("--list", action="store_true", help="list candidate devices and exit")
     a = p.parse_args()
+    if not a.list and a.out is None:
+        p.error("out is required unless --list is given")
     if a.list:
         from evdev import InputDevice, ecodes, list_devices
         for path in list_devices():
