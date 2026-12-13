@@ -916,14 +916,64 @@ def test_steady_thumb_recentres_a_biased_rest():
     assert abs(s.lx) < 0.5 and abs(s.ly) < 0.5           # centre crept to the habit
 
 
+def test_lifted_thumb_does_not_recentre_the_rest():
+    """Height gate: rest only adapts while the thumb is at cap height. A thumb
+    held lifted off the pad plane (reaching/presenting) must not become the
+    centre - stick caps sit raised, buttons flush (play18)."""
+    d = pad().frame(left=grip(), right=grip(), n=10)      # rest learnt (flat world, h=0)
+    base = grip(thumb=(0.30, 0.30))
+    w = [list(p) for p in to3d(base)]
+    w[4][2] += 30.0                                       # lift thumb tip off the cap plane
+    obs = AirObservation(hands={"left": base}, world={"left": [tuple(p) for p in w]})
+    for _ in range(300):
+        d.c.update(obs, synth.SIZE, d.t)
+        d.t += DT
+    assert abs(d.c.states[0].lx) > 0.5                    # stick still deflects: centre did not creep to it
+
+
+def test_stick_click_by_height_drop():
+    """L3/R3: thumb on the cap (rest learnt raised) pressing down to the palm
+    plane clicks the stick - caps sit raised, buttons flush (play18)."""
+    d = pad()
+    base = grip()
+    w_up = [list(p) for p in to3d(base)]
+    w_up[4][2] += 30.0                                       # thumb hovering over the cap plane
+    obs_up = AirObservation(hands={"left": base}, world={"left": [tuple(p) for p in w_up]})
+    for _ in range(10):
+        d.c.update(obs_up, synth.SIZE, d.t)
+        d.t += DT
+    assert d.c.left.rest is not None and "ls" not in d.c.states[0].buttons
+    obs_dn = AirObservation(hands={"left": base}, world={"left": to3d(base)})   # pressed to the plane
+    for _ in range(3):
+        d.c.update(obs_dn, synth.SIZE, d.t)
+        d.t += DT
+    assert "ls" in d.c.states[0].buttons
+
+
+def test_palm_frame_thumb_ignores_hand_rotation():
+    """Thumb offset is measured in palm coordinates (knuckle axes), so rotating
+    the whole hand in the image does not move the stick (image-frame offsets
+    swung ~1 hand size with rotation - play18 wrong-direction sticks)."""
+    from gesturectl.game_control import PadHand
+
+    pts = grip(thumb=(0.1, -0.05))
+    c1 = PadHand.thumb(pts)
+    cx, cy = pts[0]
+    ca, sa = math.cos(math.radians(40)), math.sin(math.radians(40))
+    rot = [(cx + (x - cx) * ca - (y - cy) * sa, cy + (x - cx) * sa + (y - cy) * ca) for x, y in pts]
+    c2 = PadHand.thumb(rot)
+    assert abs(c1[0] - c2[0]) < 0.01 and abs(c1[1] - c2[1]) < 0.01
+
+
 def test_gamepad_thumbs_are_the_sticks():
     d = pad().frame(left=grip(), right=grip(), n=10)            # rest learnt
     assert last_state(d) == NEUTRAL
     d.frame(left=grip(thumb=(0, -0.10)), right=grip(thumb=(0.10, 0)), n=10)   # at full stick travel
     s = last_state(d)
-    # abs=0.03: rest auto-centring creeps the centre slightly on held frames
-    assert (s.lx, s.ly) == (pytest.approx(0, abs=1e-6), pytest.approx(-1, abs=0.03))
-    assert (s.rx, s.ry) == (pytest.approx(1, abs=0.03), pytest.approx(0, abs=1e-6))
+    # abs=0.05 main-axis: rest auto-centring + palm-projection scale on synth geometry;
+    # abs=0.15 cross-axis: synth palm axes are skewed, so a pure push leaks ~0.1 lateral
+    assert (s.lx, s.ly) == (pytest.approx(0, abs=0.15), pytest.approx(-1, abs=0.05))
+    assert (s.rx, s.ry) == (pytest.approx(1, abs=0.05), pytest.approx(0, abs=0.15))
 
 
 def test_gamepad_small_thumb_wobble_is_ignored():

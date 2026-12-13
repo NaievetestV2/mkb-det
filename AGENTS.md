@@ -591,6 +591,26 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   thumb offsets are smoothed (0.6) with presses velocity-gated to actual
   retract motion.
 
+- **Thumb height gates rest adaptation (play18):** stick caps sit raised and
+  buttons flush, so thumb height above the palm plane (world landmarks,
+  `_palm_height`: signed distance to the p5/p9/p17 plane, hand sizes) separates
+  thumb-on-cap from thumb lifted to reach/present. Rest samples include height
+  (slack 0.05) and both re-centring paths only adapt while |height − rest
+  height| < 0.05 — a lifted thumb can no longer drag the centre. Press-by-
+  height-drop was NOT shipped: the labeled physical-pad take was mostly
+  setup/idle (height↔buttons correlation ~0.04 at best sync lag), so no
+  validated threshold exists yet; needs a play-grip labeled take.
+
+- **Thumb measured in 3D palm frame + stick click (play18):** `PadHand.thumb`
+  now returns palm coordinates (index→pinky / wrist→middle axes, world 3D when
+  available, 2D fallback) instead of image-frame offsets, with orientation sign
+  from palm chirality (`off.x = orient·Δpx`, `off.y = −Δpy`) — verified against
+  synth geometry and real-hand recordings (rotation no longer swings the stick;
+  forward pushes register via depth). Stick click (L3/R3) fires when the thumb
+  is in the stick zone and its height above the palm plane drops ≥0.04 hand
+  sizes below rest height (caps raised, buttons flush). Synth tests pass via the
+  2D fallback path (flat worlds).
+
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
 - **Multi-person**: `--players 1..4` **launch flag** (default 1 = unchanged; moved from

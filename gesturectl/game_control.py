@@ -56,6 +56,9 @@ REST_SLACK = 0.10                 # face widths: a BodyStick frame this far from
                                   # samples starts the count again (the hand was moving)
 PAD_REST_SLACK = 0.04             # hand sizes: the same for a gamepad thumb
 PAD_CURL_SLACK = 15.0             # degrees of index curl: the same for the trigger's rest
+PAD_HEIGHT_SLACK = 0.05           # thumb-height (hand sizes) slack for rest samples
+PAD_HEIGHT_GATE = 0.05            # rest only adapts while thumb height is within this of
+                                  # the learnt cap height (see _palm_height)
 
 
 def palm_centre(p: Sequence[Point]) -> Point:
@@ -656,6 +659,59 @@ PAD_BUTTON_OFFSET = 0.10  # hand sizes from stick centre before a quadrant count
                           # the stick - reach+retract only fires on the deliberate gesture.)
 
 
+def _palm_height(w) -> float:
+    """Signed distance of the thumb tip from the knuckle plane (p5,p9,p17),
+    in hand sizes. Physical pads: stick caps sit raised, buttons flush, so a
+    thumb resting on a cap, hovering to reach a button, or pressing down all
+    differ in this height (play18: "the joystick and the buttons are completely
+    on different heights"). Sign flips with hand chirality - only the distance
+    from the learnt rest height is used, as a gate. 0.0 without world landmarks."""
+    if not w or len(w) < 21 or len(w[4]) < 3:
+        return 0.0
+    p5, p9, p17, p4 = w[5], w[9], w[17], w[4]
+    u = tuple(p9[i] - p5[i] for i in range(3))
+    v = tuple(p17[i] - p5[i] for i in range(3))
+    n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+    ln = math.sqrt(sum(x * x for x in n))
+    if not ln:
+        return 0.0
+    size = max(math.dist(w[0], w[9]), math.dist(w[5], w[17])) or 1.0
+    return sum((p4[i] - p5[i]) * n[i] for i in range(3)) / ln / size
+
+
+def _palm_frame(pts) -> tuple[float, float, float]:
+    """Thumb tip (p4) relative to the index knuckle (p5) in PALM coordinates:
+    x along index->pinky knuckle axis, y along wrist->middle-knuckle axis
+    (both unit vectors in the points' own space: world 3D when given, else
+    2D image), in hand sizes. Third return is the orientation sign:
+    -sign(cross(ay, ax).z) — palm-to-camera gives -1, dorsal (play grip)
+    gives +1 per hand chirality, measured on real recordings. Because the
+    frame comes from the hand itself, rotating the hand does not move the
+    coordinates (image-frame offsets swung ~1 hand size with rotation -
+    play18 "wrong direction" sticks), and forward pushes (mostly depth in
+    2D projection) register on the y axis via the 3D landmarks."""
+    if pts is None or len(pts) < 21:
+        return (0.0, 0.0, 1.0)
+    dim = len(pts[0])
+    size = max(math.dist(pts[0], pts[9]), math.dist(pts[5], pts[17])) or 1.0
+
+    def sub(a, b):
+        return tuple(a[i] - b[i] for i in range(dim))
+
+    def unit(v):
+        n = math.sqrt(sum(x * x for x in v)) or 1.0
+        return tuple(x / n for x in v)
+
+    ax = unit(sub(pts[17], pts[5]))
+    ay = unit(sub(pts[9], pts[0]))
+    rel = sub(pts[4], pts[5])
+    px = sum(rel[i] * ax[i] for i in range(dim)) / size
+    py = sum(rel[i] * ay[i] for i in range(dim)) / size
+    cz = ay[0] * ax[1] - ay[1] * ax[0]
+    orient = -1.0 if cz > 0 else 1.0
+    return (px, py, orient)
+
+
 class PadHand:
     """One hand on the imaginary controller, held like a DualSense (user redesign, play13+):
 
@@ -675,7 +731,7 @@ class PadHand:
         self.pose = PoseTracker(cfg.thumb_out)
         self.samples: list[tuple[float, float, float, float]] = []
         self.seen = 0                           # frames seen while learning the rest
-        self.rest: tuple[float, float, float, float] | None = None   # thumb x,y, index curl, middle curl
+        self.rest: tuple[float, float, float, float, float] | None = None  # thumb x,y, index curl, middle curl, thumb height
         self.stick = (0.0, 0.0)
         self.trigger = 0.0
         self.buttons: set[str] = set()
@@ -698,10 +754,12 @@ class PadHand:
         self._prev_thumb = None
 
     @staticmethod
-    def thumb(p: Sequence[Point]) -> Point:
-        """Thumb tip relative to the index knuckle, in hand sizes (image axes)."""
-        size = max(math.dist(p[0], p[9]), math.dist(p[5], p[17])) or 1.0
-        return ((p[4][0] - p[5][0]) / size, (p[4][1] - p[5][1]) / size)
+    def thumb(p: Sequence[Point], w=None) -> Point:
+        """Thumb tip relative to the index knuckle in PALM coordinates (hand
+        sizes), from world landmarks when available (_palm_frame docstring)."""
+        pts = w if (w is not None and len(w) >= 21) else p
+        px, py, _orient = _palm_frame(pts)
+        return (px, py)
 
     def update(self, p: Sequence[Point] | None, w=None) -> None:
         self.stick, self.trigger, self.buttons = (0.0, 0.0), 0.0, set()
@@ -715,9 +773,11 @@ class PadHand:
             self._prev_mag_s = 0.0
             self._prev_thumb = None
             return
-        tx, ty = self.thumb(p)
+        _pts = w if (w is not None and len(w) >= 21) else p
+        tx, ty, orient = _palm_frame(_pts)
         curl_i = self.pose.curls.get("index", 0.0)
         curl_m = self.pose.curls.get("middle", 0.0)
+        hgt = _palm_height(w)
         self.thumb_raw = (tx, ty)
         thumb_speed = (0.0 if self._prev_thumb is None else
                        math.hypot(tx - self._prev_thumb[0], ty - self._prev_thumb[1]))
@@ -731,34 +791,37 @@ class PadHand:
             # from the learnt rest).
             grip_pose = self.pose.pose != "open"
             if grip_pose and self.samples:      # only steady frames count as the rest: a rest
-                med = [median(s[i] for s in self.samples) for i in range(4)]
-                slacks = (PAD_REST_SLACK, PAD_REST_SLACK, PAD_CURL_SLACK, PAD_CURL_SLACK)
+                med = [median(s[i] for s in self.samples) for i in range(5)]
+                slacks = (PAD_REST_SLACK, PAD_REST_SLACK, PAD_CURL_SLACK, PAD_CURL_SLACK,
+                          PAD_HEIGHT_SLACK)
                 if any(abs(v - m) > sl for v, m, sl in
-                       zip((tx, ty, curl_i, curl_m), med, slacks)):
+                       zip((tx, ty, curl_i, curl_m, hgt), med, slacks)):
                     self.samples = []
             if grip_pose:
-                self.samples.append((tx, ty, curl_i, curl_m))
+                self.samples.append((tx, ty, curl_i, curl_m, hgt))
             if len(self.samples) < REST_FRAMES:
                 if self.seen < REST_GIVE_UP:
                     return
                 if not self.samples:            # never gripped yet: keep waiting, latch nothing
                     self.seen = 0
                     return
-            self.rest = tuple(median(s[i] for s in self.samples) for i in range(4))  # type: ignore[assignment]
-        c, (rx, ry, ri, rm) = self.cfg, self.rest
+            self.rest = tuple(median(s[i] for s in self.samples) for i in range(5))  # type: ignore[assignment]
+        c, (rx, ry, ri, rm, rh) = self.cfg, self.rest
         # unmirrored camera: thumb moving to the user's right = image left.
         # off: x+ = user's right, y+ = down (image), in hand sizes from the stick centre.
-        off = (-(tx - rx), ty - ry)
+        off = (orient * (tx - rx), -(ty - ry))
         mag = math.hypot(*off)
-        if mag < c.stick_deadzone * 2:
-            # Thumb is essentially at centre: let the centre creep toward where
-            # the grip keeps returning to. Gated to ~deadzone scale only - wider
-            # gates eat small deliberate pushes (stick-up's 2D excursion is
-            # small; play18 live: up didn't work, absorbed within ~2 s).
+        if mag < c.stick_deadzone * 2 and abs(hgt - rh) < PAD_HEIGHT_GATE:
+            # Thumb is essentially at centre AND at cap height: let the centre
+            # creep toward where the grip keeps returning to. Gated to ~deadzone
+            # scale only - wider gates eat small deliberate pushes (stick-up's
+            # 2D excursion is small; play18 live: up didn't work, absorbed within
+            # ~2 s). Height gate: a lifted thumb (reaching/presenting) never
+            # teaches the centre (stick caps sit raised, buttons flush).
             rx += (tx - rx) * 0.01
             ry += (ty - ry) * 0.01
-            self.rest = (rx, ry, ri, rm)
-            off = (-(tx - rx), ty - ry)
+            self.rest = (rx, ry, ri, rm, rh)
+            off = (orient * (tx - rx), -(ty - ry))
             mag = math.hypot(*off)
         # Smooth the offset: raw thumb jitter otherwise flicks the stick and
         # re-triggers presses (play18 live: buttons fired ~80% of frames).
@@ -784,19 +847,25 @@ class PadHand:
         if self._latched is not None and mag_s >= 0.08:   # held until the thumb returns to centre
             self.buttons.add(self._latched)
         else:
-            if thumb_speed < 0.01 and mag >= c.stick_deadzone * 2:
+            if thumb_speed < 0.01 and mag >= c.stick_deadzone * 2 \
+                    and abs(hgt - rh) < PAD_HEIGHT_GATE:
                 # Slow re-centring: a thumb held steady off-centre becomes the
                 # centre over ~400 frames (startup rest can be biased vs play
                 # posture by ~1 hand size - play18 recording). Deliberate moving
                 # pushes never adapt; held pushes decay ~20% over 3 s at 30 fps.
                 rx += (tx - rx) * 0.0025
                 ry += (ty - ry) * 0.0025
-                self.rest = (rx, ry, ri, rm)
+                self.rest = (rx, ry, ri, rm, rh)
             # Stick-only up-gain: forward pushes project small in 2D (foreshortening),
             # so up gets 1.3x for the stick vector only - press reach/direction above
             # still use the raw smoothed offset, so Y does not fire more easily.
             stick_off = (off_s[0], off_s[1] * 1.3 if off_s[1] < 0 else off_s[1])
             self.stick = stick_vector(stick_off, c.stick_deadzone, c.stick_range)
+            if mag < c.stick_range * 1.5 and abs(hgt) < abs(rh) - 0.04:
+                # Stick click (L3/R3): thumb on the cap pressing down toward the
+                # palm plane - caps sit raised, buttons flush, so a height drop
+                # at the stick IS the click (play18 heights question)
+                self.buttons.add("ls" if self.side == "left" else "rs")
         # trigger: middle finger pressing into the grip (analogue by extra bend)
         bend_m = curl_m - rm
         if bend_m > PAD_TRIGGER_DEAD:
