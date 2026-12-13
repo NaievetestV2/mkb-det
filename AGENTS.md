@@ -781,6 +781,19 @@ that loop first, because guessing the press mapping again is exactly what has fa
   (`PAD_RECENTRE_MIN`/`_STICK_MIN`). Synth `grip()` thumb moved to the measured real-grip
   distance (~0.69 hand sizes from the folded index tip) so stick pushes don't false-fire.
   lab5 (extend-to-meet-thumb instruction, hands centre-frame) tunes the thresholds.
+- **Live after pinch v1: "stick not moving properly, pinch takes forever to register".**
+  Root causes in code, fixed: (1) live pinch distances were computed on 2D image landmarks
+  while every threshold came from lab4's WORLD-landmark measurements - in an edge-on grip
+  the 2D hand-size normaliser collapses and distances inflate past the gates, so pinches
+  rarely registered; pinch now uses world landmarks when available (2D fallback).
+  (2) a latched pinch froze the stick (`_off_s` held at 0) until the distance drifted past
+  exit hysteresis - a hard stick push now releases a loose pinch at once
+  (`PINCH_STICK_OVERRIDE`, but only when the finger is no longer extended, since genuine
+  pinch spots are far from centre too); true contact (< `PINCH_CONTACT` 0.26) fires on the
+  first frame, no debounce wait. (3) offset EMA 0.35 -> 0.45 (push settles ~0.4 s not
+  ~0.8 s at 10 fps). Lab4 replaying under the looser gates fires more buttons (its
+  thumb-to-curled-fingertip style mostly registers via contact, finger identity still
+  weak) - lab5 extend-style remains the tuning take.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

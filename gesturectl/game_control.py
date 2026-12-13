@@ -57,9 +57,11 @@ REST_SLACK = 0.10                 # face widths: a BodyStick frame this far from
 PAD_REST_SLACK = 0.04             # hand sizes: the same for a gamepad thumb
 PAD_CURL_SLACK = 15.0             # degrees of index curl: the same for the trigger's rest
 PAD_HEIGHT_SLACK = 0.05           # thumb-height (hand sizes) slack for rest samples
-PAD_OFF_SMOOTH = 0.35             # per-frame EMA weight of the thumb offset / height. Real
+PAD_OFF_SMOOTH = 0.45             # per-frame EMA weight of the thumb offset / height. Real
                                   # recordings: palm-frame jitter ~0.06 hand sizes per frame
                                   # (as big as a whole stick push) - unsmoothed it IS noise.
+                                  # 0.45 (was 0.35) settles a push in ~0.4 s at 10 fps instead
+                                  # of ~0.8 s - live feel first ("waiting for it to register").
 PAD_LIFT_UP = 0.18                # |height - rest height| (hand sizes) that means the thumb
                                   # LEFT the stick cap: measured |dh| on real play has median
                                   # 0.02-0.05 (noise) and p90 0.17-0.30 (deliberate lifts).
@@ -678,17 +680,21 @@ PAD_BUMPER_ADAPT = 0.01   # per-frame share of the index-curl baseline that foll
                           # because the index rest learnt at startup stayed below the grip
                           # the hand settled into
 PINCH_TIPS = {"index": 8, "middle": 12, "ring": 16, "pinky": 20}
-PINCH_ENTER = {"index": 0.30, "middle": 0.40, "ring": 0.50, "pinky": 0.55}
-                          # thumb-tip to fingertip distance (hand sizes, 2D landmarks)
-                          # that can start a pinch per finger (lab4 medians: instructed
-                          # pinches measured 0.18 index / 0.32 middle / 0.43 ring /
-                          # 0.52 pinky vs 0.4-1.4 at rest - far fingers reach less far)
-PINCH_EXTEND = 15.0       # degrees: a pinch candidate finger must ALSO be extended this
+PINCH_ENTER = {"index": 0.30, "middle": 0.42, "ring": 0.52, "pinky": 0.58}
+                          # thumb-tip to fingertip distance (hand sizes) that can start
+                          # a pinch per finger (lab4 medians, WORLD landmarks: instructed
+                          # pinches 0.18 index / 0.32 middle / 0.43 ring / 0.52 pinky vs
+                          # 0.4-1.4 at rest - far fingers reach less far)
+PINCH_EXTEND = 10.0       # degrees: a pinch candidate finger must ALSO be extended this
                           # much past its grip-rest curl (extend it out to meet the thumb),
                           # unless the tips truly touch (PINCH_CONTACT) - stick pushes
                           # move the thumb near curled fingertips without extending any
                           # finger (lab4), and that must not fire buttons
-PINCH_CONTACT = 0.18      # hand sizes: true fingertip contact needs no extension
+PINCH_CONTACT = 0.26      # hand sizes: true fingertip contact needs no extension and
+                          # fires on the first frame (fast presses, no debounce wait)
+PINCH_STICK_OVERRIDE = 0.38  # thumb offset (hand sizes) past which a deliberate stick
+                             # push releases a latched pinch (unless truly touching):
+                             # a stuck pinch must never freeze the stick
 PINCH_EXIT_ADD = 0.12     # hysteresis: a latched pinch releases past enter + this
 PINCH_DEBOUNCE = 2        # frames the same fingertip must stay closest before it fires:
                           # in a grip all distances shrink together when the thumb presses
@@ -901,14 +907,17 @@ class PadHand:
             self.rest = tuple(median(s[i] for s in self.samples) for i in range(7))  # type: ignore[assignment]
         c, (rx, ry, ri, rm, rh, rr, rp) = self.cfg, self.rest
         self._since_recentre += 1
-        # pinch: thumb tip to each fingertip in 2D image landmarks (the measure
-        # MediaPipe is reliable at). In a grip all distances shrink together when
-        # the thumb presses the curled fingers (lab4), so a candidate fingertip
-        # must also be EXTENDED past its grip curl (or truly touching): stick
-        # pushes bring the thumb near curled fingertips without extending any
-        # finger, and must not fire. Closest gated fingertip wins, debounced.
-        _size = max(math.dist(p[0][:2], p[9][:2]), math.dist(p[5][:2], p[17][:2])) or 1.0
-        dists = {f: math.dist(p[4][:2], p[i][:2]) / _size for f, i in PINCH_TIPS.items()}
+        # pinch: thumb tip to each fingertip. Measured on WORLD landmarks when
+        # available (lab4's thresholds are world-based; in 2D the edge-on grip
+        # collapses the hand-size normaliser and distances inflate past the gates
+        # - live pinches then never register). In a grip all distances shrink
+        # together when the thumb presses the curled fingers (lab4), so a
+        # candidate fingertip must also be EXTENDED past its grip curl (or truly
+        # touching): stick pushes bring the thumb near curled fingertips without
+        # extending any finger, and must not fire. Closest gated fingertip wins.
+        _q = w if (w is not None and len(w) >= 21) else p
+        _size = max(math.dist(_q[0], _q[9]), math.dist(_q[5], _q[17])) or 1.0
+        dists = {f: math.dist(_q[4], _q[i]) / _size for f, i in PINCH_TIPS.items()}
         rest_curls = {"index": ri, "middle": rm, "ring": rr, "pinky": rp}
         cur_curls = {"index": curl_i, "middle": curl_m, "ring": curl_r, "pinky": curl_p}
         gated = {f: d for f, d in dists.items()
@@ -923,8 +932,19 @@ class PadHand:
         elif (self._pinch_finger is not None and dists[self._pinch_finger]
               > PINCH_ENTER[self._pinch_finger] + PINCH_EXIT_ADD):
             self._pinch_finger, self._pinch_count = None, 0
+        if self._pinch_finger is not None and dists[self._pinch_finger] > PINCH_CONTACT:
+            # A deliberate stick push wins over a loose pinch: thumb far from the
+            # centre, off the fingertip, and the finger no longer extended toward
+            # the thumb = the user wants the stick, not the button. (A real pinch
+            # spot is far from the centre too, so offset alone cannot decide.)
+            f = self._pinch_finger
+            off_raw = math.hypot(self._orient * (tx - rx), -(ty - ry))
+            if off_raw > PINCH_STICK_OVERRIDE and rest_curls[f] - cur_curls[f] <= PINCH_EXTEND:
+                self._pinch_finger, self._pinch_count = None, 0
         pinch_button = (PINCH_BUTTONS[self.side][self._pinch_finger]
-                        if self._pinch_finger and self._pinch_count >= PINCH_DEBOUNCE else None)
+                        if self._pinch_finger and (self._pinch_count >= PINCH_DEBOUNCE
+                                                   or dists[self._pinch_finger] < PINCH_CONTACT)
+                        else None)
         pinch_near = min(dists.values()) < 0.35     # thumb at a fingertip, not a stick landing
         # unmirrored camera: thumb moving to the user's right = image left, and the
         # palm's index->pinky axis already points that way (see _orient above).

@@ -1105,15 +1105,30 @@ def test_pinch_needs_extension_or_true_contact():
     fingers looks like that) must not fire - the fingertip has to be extended out
     to meet the thumb, or the tips must truly touch."""
     d = pad().frame(left=grip(), right=grip(), n=10)
-    near = grip()                                       # thumb 0.25 hand sizes from the
+    near = grip()                                       # thumb 0.28 hand sizes from the
     size = max(math.dist(near[0], near[9]), math.dist(near[5], near[17]))
-    near[4] = (near[8][0] + 0.25 * size, near[8][1])    # bent index tip, thumb near it
+    near[4] = (near[8][0] + 0.28 * size, near[8][1])    # bent index tip, thumb near it
     d.frame(right=near, n=4)
     assert "a" not in last_state(d).buttons             # near + curled: no press
     ext = grip(index="straight")                        # index extended toward the thumb...
-    ext[4] = (ext[8][0] + 0.25 * size, ext[8][1])       # ...thumb the same 0.25 away
+    ext[4] = (ext[8][0] + 0.28 * size, ext[8][1])       # ...thumb the same 0.28 away
     d.frame(right=ext, n=4)
     assert "a" in last_state(d).buttons                 # extended: press fires
+
+
+def test_a_hard_stick_push_releases_a_loose_pinch():
+    """A latched pinch must never freeze the stick: pushing the thumb hard away
+    from the fingertip is the user asking for the stick, instantly - no waiting
+    for the distance to drift past the exit threshold while the stick sits dead."""
+    d = pad().frame(left=grip(), right=grip(), n=10)
+    near = grip(index="straight")
+    size = max(math.dist(near[0], near[9]), math.dist(near[5], near[17]))
+    near[4] = (near[8][0] + 0.25 * size, near[8][1])
+    d.frame(right=near, n=3)
+    assert "a" in last_state(d).buttons               # loose pinch latched (extended index)
+    d.frame(right=grip(thumb=(0.45, 0)), n=4)         # hard push right, thumb off the fingertip
+    s = last_state(d)
+    assert "a" not in s.buttons and s.rx > 0.3        # pinch released, stick answers at once
 
 
 def test_pinching_a_fingertip_presses_its_button():
