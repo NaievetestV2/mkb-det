@@ -16,7 +16,8 @@ from gesturectl.config import Config
 from gesturectl.detector import AirObservation
 from gesturectl.game_control import (HeadLook, GameControl, GamepadControl, PoseAction,
                                      LOOK_FACE_GAP, LOOK_PITCH_EDGE_BOOST, LOOK_PITCH_EDGE_MAX,
-                                     LOOK_PITCH_RANGE_DOWN, assign_players, stick_vector)
+                                     LOOK_PITCH_RANGE_DOWN, PAD_GAP_FRAMES, assign_players,
+                                     stick_vector)
 from gesturectl.gamepad import NEUTRAL, PadState, RecordingGamepad
 from gesturectl.head import head_angles
 from gesturectl.hotkeys import GlobalHotkeys
@@ -1190,6 +1191,23 @@ def test_centre_creep_is_clamped_so_extremes_stay_reachable():
         d.frame(left=spot, n=5)
         d.frame(left=spot, n=40)
     assert d.c.states[0].lx < -0.4     # extreme still deflects; centre stopped at the clamp
+
+
+def test_a_detector_blip_holds_the_stick_but_a_real_loss_releases():
+    """MediaPipe drops one hand for 1-2 frames constantly and for 5-19 frames
+    at full thumb deflection (gay.jsonl live: "drops detection when i go in
+    those corners"). A blip inside PAD_GAP_FRAMES must not stutter the stick
+    to zero or flicker a held button off; past it the hand is really gone and
+    everything releases."""
+    d = pad().frame(left=grip(side="left"), right=grip(), n=10)
+    d.frame(right=grip(thumb=(0.30, 0)), n=6)          # pushed hard right
+    pushed = last_state(d).rx
+    assert pushed > 0.5
+    d.frame(n=PAD_GAP_FRAMES)                          # hand undetected, within the hold
+    assert last_state(d).rx == pushed                  # output held through the blip
+    d.frame(n=1)                                       # one frame past the hold
+    s = last_state(d)
+    assert (s.rx, s.ry) == (0.0, 0.0) and s.buttons == set()
 
 
 def test_a_hand_half_out_of_frame_rests_the_stick():

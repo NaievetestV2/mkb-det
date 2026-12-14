@@ -844,6 +844,23 @@ that loop first, because guessing the press mapping again is exactly what has fa
   (`_rest0`) - gay replay: right centre deviation stops at exactly 0.30, inward saturation
   reachable both hands. Tests: `test_inward_deflection_gets_extra_gain`,
   `test_centre_creep_is_clamped_so_extremes_stay_reachable`.
+- **gay.jsonl #4 live ("the thing drops detection when i go in those corners"): detector
+  recall, not our code.** In the active window the left hand is absent for runs of 1-2
+  frames constantly and for 5/9/19 frames mid-push while MediaPipe still returns the OTHER
+  hand (43 frames with only the right, 17 with only the left) - landmarks were well inside
+  the frame (the face ROI is inactive, 1% of frames), so the hand itself scores below the
+  default 0.5 confidence at extreme thumb-across-palm poses and cannot re-acquire until the
+  pose relaxes. Fixes: `HAND_DETECTION_CONFIDENCE`/`HAND_TRACKING_CONFIDENCE` 0.3 in
+  `detector.py` (mediapipe 1.2.3 option names are `min_hand_detection_confidence`/
+  `min_hand_presence_confidence`/`min_tracking_confidence`), and `PAD_GAP_FRAMES` 5:
+  `PadHand` holds its last stick/button output through a <=5-frame dropout instead of
+  stuttering to zero (past it the hand is really gone - the both-absent cluster at the end
+  of gay.jsonl is the user lowering their hands, and it releases correctly). Replay on gay:
+  mid-push blips held, hands-away still releases at 0.5 s. Tests:
+  `test_a_detector_blip_holds_the_stick_but_a_real_loss_releases`.
+  Note: some losses are optical - the last-present hand box reaches y 785 of 720 (below
+  the frame), so bottom-corner pushes slide out of camera view; advise keeping hands
+  higher / tilting the camera down if it persists.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

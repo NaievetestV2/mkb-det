@@ -78,6 +78,13 @@ PAD_LIFT_GIVE_UP = 12             # a lift lasting longer than this (~1.2 s at 1
                                   # rest height is re-learnt from here and the stick comes
                                   # back, instead of leaving it dead ("doesnt go back to
                                   # joystick")
+PAD_GAP_FRAMES = 5                # detector blips: MediaPipe drops one hand for 1-2 frames
+                                  # constantly and for 5-19 frames at full thumb deflection
+                                  # (gay.jsonl live: "drops detection when i go in those
+                                  # corners"). Hold the last stick/button output through a
+                                  # gap this long instead of stuttering to zero; past it the
+                                  # hand is really gone (left the frame, reached for the
+                                  # keyboard) and everything releases.
 PAD_LAND_MOVE = 0.14              # landing closer than this to the take-off spot (or to the
                                   # stick centre) = the stick simply sprang back and this spot
                                   # becomes the new centre. Farther landings press nothing
@@ -844,6 +851,7 @@ class PadHand:
         self._await_rh = 0.0                    # pre-lift height reference for that landing
                                                 # (the give-up relearns rh to the lifted
                                                 # height, so dh alone reads 0 while still up)
+        self._gap = 0                           # frames the hand has been undetected
         self._rest0: tuple[float, float] | None = None  # startup centre: recentring clamps
                                                 # to within PAD_CENTRE_CLAMP of it
         self._off_s = (0.0, 0.0)                # smoothed thumb offset (jitter otherwise flicks
@@ -882,6 +890,7 @@ class PadHand:
         self._since_recentre = 999
         self._rest0 = None
         self._await_landing = False
+        self._gap = 0
         self._off_s = (0.0, 0.0)
         self._dh_s = 0.0
         self._trig_base = 0.0
@@ -896,9 +905,16 @@ class PadHand:
         return _palm_frame(pts)
 
     def update(self, p: Sequence[Point] | None, w=None, size=None) -> None:
-        self.stick, self.trigger, self.buttons = (0.0, 0.0), 0.0, set()
-        self.pose.update(p, w)
         if not p:
+            # Brief detector dropout: hold the last output (stick, buttons,
+            # pinch) rather than stuttering to zero and flickering a held
+            # button off - MediaPipe drops one hand for 1-2 frames constantly
+            # and for 5-19 at full thumb deflection (gay.jsonl). Past
+            # PAD_GAP_FRAMES the hand is really gone and everything releases.
+            self._gap += 1
+            if self._gap <= PAD_GAP_FRAMES:
+                return
+            self.stick, self.trigger, self.buttons = (0.0, 0.0), 0.0, set()
             self.thumb_raw = None
             self._off_prev = (0.0, 0.0)
             self._lifted = False
@@ -910,6 +926,9 @@ class PadHand:
             self._dh_s = 0.0
             self._bend_s = 0.0
             return
+        self._gap = 0
+        self.stick, self.trigger, self.buttons = (0.0, 0.0), 0.0, set()
+        self.pose.update(p, w)
         if size is not None and len(p) >= 21:
             # Half-out-of-frame hand: MediaPipe hallucinates the occluded part and
             # the palm frame points anywhere - the "sometimes inverted" bursts

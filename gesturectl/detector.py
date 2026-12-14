@@ -32,6 +32,18 @@ def model_path(mode: str, models_dir: str | Path) -> Path:
     return path
 
 
+# Hand detection/presence/tracking confidence. MediaPipe's defaults are 0.5/0.5/0.5,
+# and at 0.5 a hand in an extreme gamepad pose (thumb dragged across the palm into a
+# corner) scores below the bar: once the tracker gives up, re-detection must
+# also clear 0.5, so the hand stays lost until the pose relaxes - live gamepad
+# play loses one hand for 5-19 frame stretches while the other keeps tracking
+# (gay.jsonl: 43 frames with only the right hand, 17 with only the left).
+# 0.3 recovers borderline frames; the jitter that comes with it is absorbed
+# downstream by the offset EMA and the stick deadzone.
+HAND_DETECTION_CONFIDENCE = 0.3
+HAND_TRACKING_CONFIDENCE = 0.3
+
+
 class LandmarkDetector:
     """One hand (21 points) or one face (478 points), VIDEO running mode.
 
@@ -48,7 +60,10 @@ class LandmarkDetector:
         base = BaseOptions(model_asset_path=str(model_path(mode, models_dir)))
         if mode == "hand":
             self._task = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
-                base_options=base, running_mode=vision.RunningMode.VIDEO, num_hands=1))
+                base_options=base, running_mode=vision.RunningMode.VIDEO, num_hands=1,
+                min_hand_detection_confidence=HAND_DETECTION_CONFIDENCE,
+                min_hand_presence_confidence=HAND_DETECTION_CONFIDENCE,
+                min_tracking_confidence=HAND_TRACKING_CONFIDENCE))
         else:
             # num_faces > 1: with a single face MediaPipe returns whichever face it
             # likes most THIS frame, which flickers when a second person is in the
@@ -339,7 +354,10 @@ class AirDetector:
         self.face_region = FaceRegion() if (zoom and not multi) else None
         self._hands = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(model_path("hand", models_dir))),
-            running_mode=vision.RunningMode.VIDEO, num_hands=2 * self.num_people))
+            running_mode=vision.RunningMode.VIDEO, num_hands=2 * self.num_people,
+            min_hand_detection_confidence=HAND_DETECTION_CONFIDENCE,
+            min_hand_presence_confidence=HAND_DETECTION_CONFIDENCE,
+            min_tracking_confidence=HAND_TRACKING_CONFIDENCE))
         try:
             self._face = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
                 base_options=BaseOptions(model_asset_path=str(model_path("face", models_dir))),
