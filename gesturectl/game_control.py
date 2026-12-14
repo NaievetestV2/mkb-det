@@ -689,13 +689,27 @@ PINCH_ENTER = {"index": 0.26, "middle": 0.36, "ring": 0.46, "pinky": 0.55}
                           # a pinch per finger (lab4 medians, WORLD landmarks: instructed
                           # pinches 0.18 index / 0.32 middle / 0.43 ring / 0.52 pinky vs
                           # 0.4-1.4 at rest - far fingers reach less far)
-PINCH_EXTEND = 10.0       # degrees: a pinch candidate finger must ALSO be extended this
-                          # much past its grip-rest curl (extend it out to meet the thumb),
-                          # unless the tips truly touch (PINCH_CONTACT) - stick pushes
-                          # move the thumb near curled fingertips without extending any
-                          # finger (lab4), and that must not fire buttons
-PINCH_CONTACT = 0.20      # hand sizes: true fingertip contact needs no extension and
-                          # fires on the first frame (fast presses, no debounce wait)
+PINCH_EXTEND = 22.0       # degrees: a pinch candidate finger must be extended this much
+                          # past its grip-rest curl (extend it out to meet the thumb)
+PINCH_EXTEND_DIFF = 8.0   # ...and at least this much MORE than the most-extended other
+                          # finger: loosening the whole grip during a hard stick push
+                          # extends every finger together (gay.jsonl: right pinch
+                          # latched during 54 push frames), while a real pinch extends
+                          # ONE finger. Thumb-to-CURLED-fingertip contact never fires:
+                          # a slow push sweeps there too, indistinguishable.
+PINCH_CONTACT = 0.20      # hand sizes: a latched pinch whose tips truly touch fires at
+                          # once, and a landing with the thumb this close to a fingertip
+                          # is a pinch landing, not a stick-cap landing
+PAD_STICK_Y_GAIN_UP = 2.3   # extra gain for UP deflection: thumb travel toward the
+                            # fingertips (palm -y) is anatomically ~half the down travel
+                            # (gay.jsonl raw ranges: left y -0.11..+0.32, right -0.19..+0.25),
+                            # so full up was unreachable at the symmetric 1.5 gain
+PAD_RECENTRE_PULL = 0.4   # share of the way to the landing spot the centre moves: full
+                          # recentring lets repeated landings at a pushed corner creep
+                          # the centre INTO the corner until it is unreachable
+                          # (gay.jsonl: right centre settled at -0.47, left sank to
+                          # y+0.29 - both bottom corners eaten). 40% still converges a
+                          # startup bias in a few lift cycles.
 PINCH_STICK_OVERRIDE = 0.38  # thumb offset (hand sizes) past which a deliberate stick
                              # push releases a latched pinch (unless truly touching):
                              # a stuck pinch must never freeze the stick
@@ -869,7 +883,7 @@ class PadHand:
         pts = w if (w is not None and len(w) >= 21) else p
         return _palm_frame(pts)
 
-    def update(self, p: Sequence[Point] | None, w=None) -> None:
+    def update(self, p: Sequence[Point] | None, w=None, size=None) -> None:
         self.stick, self.trigger, self.buttons = (0.0, 0.0), 0.0, set()
         self.pose.update(p, w)
         if not p:
@@ -884,6 +898,20 @@ class PadHand:
             self._dh_s = 0.0
             self._bend_s = 0.0
             return
+        if size is not None and len(p) >= 21:
+            # Half-out-of-frame hand: MediaPipe hallucinates the occluded part and
+            # the palm frame points anywhere - the "sometimes inverted" bursts
+            # (gay.jsonl: hands present only ~35%, wrists at the bottom edge).
+            # Rest the stick instead of deflecting on garbage.
+            W, H = size
+            if any(not (-0.03 * W <= q[0] <= 1.03 * W and -0.03 * H <= q[1] <= 1.03 * H)
+                   for q in (p[0], p[4], p[5], p[9], p[17])):
+                self.thumb_raw = None
+                self._off_s = (0.0, 0.0)
+                self._pinch_finger, self._pinch_count = None, 0
+                self._lifted = False
+                self._await_landing = False
+                return
         _pts = w if (w is not None and len(w) >= 21) else p
         tx, ty = _palm_frame(_pts)
         curl_i = self.pose.curls.get("index", 0.0)
@@ -931,9 +959,14 @@ class PadHand:
         dists = {f: math.dist(_q[4], _q[i]) / _size for f, i in PINCH_TIPS.items()}
         rest_curls = {"index": ri, "middle": rm, "ring": rr, "pinky": rp}
         cur_curls = {"index": curl_i, "middle": curl_m, "ring": curl_r, "pinky": curl_p}
-        gated = {f: d for f, d in dists.items()
-                 if d < PINCH_ENTER[f]
-                 and (rest_curls[f] - cur_curls[f] > PINCH_EXTEND or d < PINCH_CONTACT)}
+        exts = {f: rest_curls[f] - cur_curls[f] for f in dists}
+        gated = {}
+        for f, d in dists.items():
+            if d >= PINCH_ENTER[f]:
+                continue
+            others = max((exts[g] for g in exts if g != f), default=0.0)
+            if exts[f] > PINCH_EXTEND and exts[f] >= others + PINCH_EXTEND_DIFF:
+                gated[f] = d
         best = min(gated, key=gated.get) if gated else None
         if best is not None:
             if best == self._pinch_finger:
@@ -1003,13 +1036,17 @@ class PadHand:
                 near_stick = math.hypot(*off_s) < PAD_LAND_STICK
 
                 def recentre() -> None:
-                    # The physical spring return: this spot becomes the stick centre, so
-                    # posture drift never biases a direction. Height and grip curl are
-                    # re-learnt too, so a re-centre can never turn into a phantom lift
-                    # or a held trigger. Never called for a pinch landing (above).
+                    # The centre moves PAD_RECENTRE_PULL of the way to the landing spot
+                    # (never all the way: repeated landings at a pushed corner would
+                    # creep the centre into the corner and make it unreachable -
+                    # gay.jsonl). A startup bias still converges in a few lift cycles.
+                    # Height and grip curl are re-learnt too, so a re-centre can never
+                    # turn into a phantom lift or a held trigger. Never called for a
+                    # pinch landing (above).
                     nonlocal rx, ry, off_s
-                    self.rest = (tx, ty, curl_i, curl_m, hgt, curl_r, curl_p)
-                    rx, ry = tx, ty
+                    rx += (tx - rx) * PAD_RECENTRE_PULL
+                    ry += (ty - ry) * PAD_RECENTRE_PULL
+                    self.rest = (rx, ry, curl_i, curl_m, hgt, curl_r, curl_p)
                     self._off_s = (0.0, 0.0)
                     self._off_lift = (0.0, 0.0)
                     self._dh_s = 0.0
@@ -1056,8 +1093,11 @@ class PadHand:
         else:
             # Stick-only y gain: the palm's wrist->finger axis travels ~0.35 hand
             # sizes against ~0.9 across the palm (measured), so forward/back needs
-            # boosting to have the same authority as left/right.
-            stick_off = (off_s[0], off_s[1] * PAD_STICK_Y_GAIN)
+            # boosting to have the same authority as left/right. Up gets more
+            # (PAD_STICK_Y_GAIN_UP): toward-the-fingertips travel is ~half a down
+            # push (gay.jsonl ranges), so full up was unreachable. off y+ = down.
+            y_gain = PAD_STICK_Y_GAIN_UP if off_s[1] < 0 else PAD_STICK_Y_GAIN
+            stick_off = (off_s[0], off_s[1] * y_gain)
             self.stick = stick_vector(stick_off, c.stick_deadzone, c.stick_range)
         self._off_prev = self._off_s    # the "still on the cap" spot the next lift takes off from
         # trigger: middle finger pressing into the grip (analogue by extra bend).
@@ -1169,8 +1209,8 @@ class GamepadControl:
         for i, (hands, (left, right)) in enumerate(zip(assign_players(obs, len(self.players)),
                                                        self.players)):
             lh, rh, lw, rw = hands
-            left.update(lh, lw)
-            right.update(rh, rw)
+            left.update(lh, lw, size)
+            right.update(rh, rw, size)
             st = PadState(*left.stick, *right.stick,
                           frozenset(left.buttons | right.buttons),
                           lt=left.trigger, rt=right.trigger)

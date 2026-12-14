@@ -810,6 +810,23 @@ that loop first, because guessing the press mapping again is exactly what has fa
   gay frames). Gay replay after fixes: centre moves 3x/5x, raw offset medians ~0.00 both
   hands, stick quadrants spread all directions. Regression tests:
   `test_a_landing_after_the_give_up_still_recentres` (+ landing-rule updates).
+- **gay.jsonl #2 (live): corners eaten by centre creep, pinch during pushes, edge hands.**
+  Centre moves settled at (right) −0.47 and (left) y+0.29 - every travelled landing
+  recentred FULLY, so pushing a corner then lifting there made the corner the centre and
+  unreachable after. Recentring is now partial (`PAD_RECENTRE_PULL` 0.4 toward the landing
+  spot): startup bias converges over a few lift cycles, corners survive. Up travel is
+  anatomically ~half of down (raw ranges L y −0.11..+0.32, R −0.19..+0.25), so full up was
+  unreachable at gain 1.5 - up gain is now 2.3 (max-up on gay: −0.94/−1.00). Pinch during
+  pushes persisted through the speed gate (slow deliberate pushes): the gate is now
+  *differential extension* - the pinched finger must extend >22 deg past rest AND >8 deg
+  more than the most-extended other finger; thumb-to-curled-fingertip contact never fires
+  (indistinguishable from a push). Gay replay: pinch-during-push right 71f -> 13f, left
+  11f -> 0f. Hands present only ~35% (wrists at the bottom edge) drove the intermittent
+  inversion: a hand with wrist/thumb/knuckles outside the frame now rests the stick
+  instead of deflecting on hallucinated landmarks (`PadHand.update(..., size)` edge gate).
+  Tests: `test_thumb_at_a_curled_fingertip_is_not_a_pinch` (replaces fast-pass-through),
+  `test_pinch_needs_a_differentially_extended_finger`,
+  `test_a_hand_half_out_of_frame_rests_the_stick`.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 
