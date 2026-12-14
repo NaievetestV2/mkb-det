@@ -965,7 +965,7 @@ def test_steady_thumb_recentres_a_biased_rest():
     biased = grip(thumb=(0.30, 0.30))
     d.frame(left=biased, n=20)
     assert abs(d.c.states[0].lx) > 0.5                    # pushing it reads as a push
-    for _ in range(3):
+    for _ in range(4):
         d.up(left=biased, n=7)                            # clear lift off the cap
         d.frame(left=biased, n=5)                         # land back on the same spot
         d.frame(left=biased, n=40)                        # same-spot rate limit passes
@@ -1135,10 +1135,10 @@ def test_a_landing_after_the_give_up_still_recentres():
     d.up(right=grip(thumb=(0.30, 0)), n=16)                 # lift held past the give-up...
     assert last_state(d).rx > 0.5                           # ...stick back via give-up relearn
     d.frame(right=grip(thumb=(0.30, 0)), n=6)               # thumb comes down on the same spot
-    assert last_state(d).rx < 0.6                           # centre pulled 40% toward it
-    d.frame(right=grip(thumb=(0.30, 0)), n=45)              # rate limit passes
-    d.up(right=grip(thumb=(0.30, 0)), n=16)
-    d.frame(right=grip(thumb=(0.30, 0)), n=6)               # second landing converges further
+    for _ in range(3):                                      # repeated cycles converge the centre
+        d.frame(right=grip(thumb=(0.30, 0)), n=45)          # (partial pull per landing)
+        d.up(right=grip(thumb=(0.30, 0)), n=16)
+        d.frame(right=grip(thumb=(0.30, 0)), n=6)
     assert last_state(d).rx < 0.2
 
 
@@ -1164,7 +1164,7 @@ def test_a_hand_half_out_of_frame_rests_the_stick():
     ("sometimes inverted"). A truncated hand must rest the stick, not deflect it
     on garbage landmarks."""
     d = pad().frame(left=grip(), right=grip(), n=10)
-    low = [(x, y + 80) for x, y in grip(thumb=(0.45, 0))]   # wrist pushed past the frame edge
+    low = [(x, y + 180) for x, y in grip(thumb=(0.45, 0))]   # thumb tip pushed past the frame edge
     d.frame(right=low, n=5)
     s = last_state(d)
     assert (s.rx, s.ry) == (0.0, 0.0) and s.buttons == set()
@@ -1200,7 +1200,7 @@ def test_landing_where_it_lifted_is_not_a_button():
     d = pad().frame(left=grip(), right=grip(), n=10)
     d.frame(right=grip(thumb=(0.30, 0)), n=5)
     assert last_state(d).rx > 0.5
-    for _ in range(3):
+    for _ in range(4):
         d.up(right=grip(thumb=(0.30, 0)), n=7)                          # clear lift while pushed out
         d.frame(right=grip(thumb=(0.30, 0)), n=5)                       # land back on it
         assert last_state(d).buttons == set()

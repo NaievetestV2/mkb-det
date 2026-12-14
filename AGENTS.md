@@ -827,6 +827,15 @@ that loop first, because guessing the press mapping again is exactly what has fa
   Tests: `test_thumb_at_a_curled_fingertip_is_not_a_pinch` (replaces fast-pass-through),
   `test_pinch_needs_a_differentially_extended_finger`,
   `test_a_hand_half_out_of_frame_rests_the_stick`.
+- **gay.jsonl #3 live ("same as the game-mode view problem - reach too big, tracking
+  disappears at the spot; need it working before tomorrow"): travel distance was the
+  problem, sim-verified on the recording.** Full deflection needed 0.30 hand sizes of thumb
+  drag; far pushes shift the hand out of frame and my edge gate (which included the WRIST)
+  zeroed the stick exactly at full deflection. Sim on gay: dz .05/range .15 drifts at centre
+  (med 0.16) - rejected; **dz .06/range .18** chosen (right downR coverage 16->78 frames,
+  left gains up-left, rest drift ~0.05). Edge gate now ignores wrist-only exits and uses a
+  0.08 margin on thumb/knuckles only. Config comment + README updated; if too twitchy the
+  user raises `stick_range` toward 0.22 in config.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

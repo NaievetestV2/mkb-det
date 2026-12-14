@@ -106,13 +106,18 @@ class Config:
     look_invert_y: bool = False
     walk_deadzone: float = 0.35  # left hand offset from its rest place (face widths) before walking
     walk_range: float = 1.0      # (game mode) hand offset that counts as a full push
-    stick_deadzone: float = 0.08 # gamepad: thumb offset (hand sizes) that does nothing.
+    stick_deadzone: float = 0.06 # gamepad: thumb offset (hand sizes) that does nothing.
                                  # Real recordings: palm-frame jitter is ~0.06 hand sizes
-                                 # per frame, so a 0.02 dead zone read pure noise as full
-                                 # stick pushes ("moves quite randomly", play18)
-    stick_range: float = 0.30    # gamepad: thumb offset that gives a full stick. Play18
-                                 # travels measured ~0.35-0.45 hand sizes each way on the
-                                 # imaginary pad; 0.10 saturated on every tiny wobble
+                                 # per frame raw, ~0.03 after the offset EMA, so 0.06 sits
+                                 # above smoothed jitter without eating small pushes
+                                 # (was 0.08 with the 0.35 EMA; gay.jsonl live retune)
+    stick_range: float = 0.18    # gamepad: thumb offset that gives a full stick. Was 0.30
+                                 # (play20 measured travel 0.35-0.45) - but live that made
+                                 # corners unreachable: the drag runs the hand out of frame
+                                 # before full deflection ("by the time u reach the spot
+                                 # the tracking disappears", gay2). 0.18 saturates with a
+                                 # short thumb travel; gay replay: down-corner coverage
+                                 # x5, rest drift ~0.05. Raise toward 0.22 if too twitchy.
     trigger_range: float = 20.0  # gamepad: extra MIDDLE bend (degrees) beyond grip rest for a
                                  # full trigger (plus PAD_TRIGGER_DEAD). Was 70: a gripped
                                  # middle finger is already near its curl limit and squeezing

@@ -902,10 +902,13 @@ class PadHand:
             # Half-out-of-frame hand: MediaPipe hallucinates the occluded part and
             # the palm frame points anywhere - the "sometimes inverted" bursts
             # (gay.jsonl: hands present only ~35%, wrists at the bottom edge).
-            # Rest the stick instead of deflecting on garbage.
+            # Rest the stick instead of deflecting on garbage. The WRIST leaving
+            # the frame does not count: the hand shifts down on far pushes and the
+            # knuckles/thumb landmarks stay usable - gating on the wrist zeroed
+            # the stick exactly at full deflection (gay2 live).
             W, H = size
-            if any(not (-0.03 * W <= q[0] <= 1.03 * W and -0.03 * H <= q[1] <= 1.03 * H)
-                   for q in (p[0], p[4], p[5], p[9], p[17])):
+            if any(not (-0.08 * W <= q[0] <= 1.08 * W and -0.08 * H <= q[1] <= 1.08 * H)
+                   for q in (p[4], p[5], p[9], p[17])):
                 self.thumb_raw = None
                 self._off_s = (0.0, 0.0)
                 self._pinch_finger, self._pinch_count = None, 0
