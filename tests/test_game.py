@@ -1158,6 +1158,40 @@ def test_a_hard_stick_push_releases_a_loose_pinch():
 
 
 
+def test_inward_deflection_gets_extra_gain():
+    """gay.jsonl #3 live: full right on the LEFT stick and full left on the RIGHT
+    stick are hard to reach - inward thumb travel (toward body centre) is
+    anatomically shorter than outward. Same thumb distance must deflect further
+    inward than outward, both hands."""
+    d = pad().frame(left=grip(side="left"), right=grip(), n=10)
+    d.frame(left=grip(side="left", thumb=(0.14, 0)), n=10)    # left thumb -> user's right (inward)
+    inward_l = last_state(d).lx
+    d.frame(left=grip(side="left", thumb=(-0.14, 0)), n=10)   # left thumb -> user's left (outward)
+    outward_l = last_state(d).lx
+    assert inward_l > 0.9 and outward_l < -0.3
+    assert inward_l > abs(outward_l) + 0.2
+    d.frame(right=grip(thumb=(-0.14, 0)), n=10)               # right thumb -> user's left (inward)
+    inward_r = last_state(d).rx
+    d.frame(right=grip(thumb=(0.14, 0)), n=10)                # right thumb -> user's right (outward)
+    outward_r = last_state(d).rx
+    assert inward_r < -0.9 and outward_r > 0.3
+    assert abs(inward_r) > outward_r + 0.2
+
+
+def test_centre_creep_is_clamped_so_extremes_stay_reachable():
+    """Repeated landings at a pushed spot pull the centre only part-way each time
+    (PAD_RECENTRE_PULL) AND never more than PAD_CENTRE_CLAMP from the startup
+    centre: the spot must still deflect hard after many cycles, instead of
+    becoming the centre and eating the direction (gay.jsonl #2/#3)."""
+    d = pad().frame(left=grip(side="left"), right=grip(), n=10)
+    spot = grip(side="left", thumb=(-0.50, 0))
+    for _ in range(4):
+        d.up(left=spot, n=7)
+        d.frame(left=spot, n=5)
+        d.frame(left=spot, n=40)
+    assert d.c.states[0].lx < -0.4     # extreme still deflects; centre stopped at the clamp
+
+
 def test_a_hand_half_out_of_frame_rests_the_stick():
     """gay.jsonl: hands present only ~35% of frames, wrists at the bottom edge -
     MediaPipe hallucinates the occluded part and the palm frame points anywhere

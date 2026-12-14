@@ -836,6 +836,14 @@ that loop first, because guessing the press mapping again is exactly what has fa
   left gains up-left, rest drift ~0.05). Edge gate now ignores wrist-only exits and uses a
   0.08 margin on thumb/knuckles only. Config comment + README updated; if too twitchy the
   user raises `stick_range` toward 0.22 in config.
+- **gay.jsonl #3 live follow-up: inward extremes hard to reach.** Right centre had crept to
+  palm-x −0.59 (inward side) eating leftward travel, and inward thumb travel is
+  anatomically shorter (raw inward ranges ~0.2-0.38 vs outward 0.44-0.67). Fixes:
+  `PAD_STICK_X_GAIN_IN` 1.7 for inward deflection (left +x, right −x), and recentring now
+  clamps the centre to ±`PAD_CENTRE_CLAMP` 0.30 hand sizes of the startup centre per axis
+  (`_rest0`) - gay replay: right centre deviation stops at exactly 0.30, inward saturation
+  reachable both hands. Tests: `test_inward_deflection_gets_extra_gain`,
+  `test_centre_creep_is_clamped_so_extremes_stay_reachable`.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

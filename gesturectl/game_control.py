@@ -704,6 +704,15 @@ PAD_STICK_Y_GAIN_UP = 2.3   # extra gain for UP deflection: thumb travel toward 
                             # fingertips (palm -y) is anatomically ~half the down travel
                             # (gay.jsonl raw ranges: left y -0.11..+0.32, right -0.19..+0.25),
                             # so full up was unreachable at the symmetric 1.5 gain
+PAD_STICK_X_GAIN_IN = 1.7   # extra gain for INWARD deflection (left thumb -> user's right,
+                            # right thumb -> user's left): inward travel is anatomically
+                            # shorter than outward (gay.jsonl #3: "hard time detecting
+                            # full right on the left, full left on the right") - and the
+                            # centre creeping inward ate what travel remained
+PAD_CENTRE_CLAMP = 0.30     # max distance (hand sizes, per axis) the stick centre may
+                            # wander from the startup-learnt centre via recentring:
+                            # unbounded creep settled the right centre at -0.47 and ate
+                            # a whole direction (gay.jsonl #2)
 PAD_RECENTRE_PULL = 0.4   # share of the way to the landing spot the centre moves: full
                           # recentring lets repeated landings at a pushed corner creep
                           # the centre INTO the corner until it is unreachable
@@ -835,6 +844,8 @@ class PadHand:
         self._await_rh = 0.0                    # pre-lift height reference for that landing
                                                 # (the give-up relearns rh to the lifted
                                                 # height, so dh alone reads 0 while still up)
+        self._rest0: tuple[float, float] | None = None  # startup centre: recentring clamps
+                                                # to within PAD_CENTRE_CLAMP of it
         self._off_s = (0.0, 0.0)                # smoothed thumb offset (jitter otherwise flicks
         self._dh_s = 0.0                        # the stick and fires presses - play18 live)
         self._trig_base = 0.0                   # extra middle-curl degrees learnt as grip
@@ -869,6 +880,7 @@ class PadHand:
         self._off_lift = (0.0, 0.0)
         self._pinch_finger, self._pinch_count = None, 0
         self._since_recentre = 999
+        self._rest0 = None
         self._await_landing = False
         self._off_s = (0.0, 0.0)
         self._dh_s = 0.0
@@ -947,6 +959,7 @@ class PadHand:
                     self.seen = 0
                     return
             self.rest = tuple(median(s[i] for s in self.samples) for i in range(7))  # type: ignore[assignment]
+            self._rest0 = (self.rest[0], self.rest[1])
         c, (rx, ry, ri, rm, rh, rr, rp) = self.cfg, self.rest
         self._since_recentre += 1
         # pinch: thumb tip to each fingertip. Measured on WORLD landmarks when
@@ -1049,6 +1062,11 @@ class PadHand:
                     nonlocal rx, ry, off_s
                     rx += (tx - rx) * PAD_RECENTRE_PULL
                     ry += (ty - ry) * PAD_RECENTRE_PULL
+                    if self._rest0 is not None:   # clamp creep: extremes stay reachable
+                        rx = min(max(rx, self._rest0[0] - PAD_CENTRE_CLAMP),
+                                 self._rest0[0] + PAD_CENTRE_CLAMP)
+                        ry = min(max(ry, self._rest0[1] - PAD_CENTRE_CLAMP),
+                                 self._rest0[1] + PAD_CENTRE_CLAMP)
                     self.rest = (rx, ry, curl_i, curl_m, hgt, curl_r, curl_p)
                     self._off_s = (0.0, 0.0)
                     self._off_lift = (0.0, 0.0)
@@ -1100,7 +1118,11 @@ class PadHand:
             # (PAD_STICK_Y_GAIN_UP): toward-the-fingertips travel is ~half a down
             # push (gay.jsonl ranges), so full up was unreachable. off y+ = down.
             y_gain = PAD_STICK_Y_GAIN_UP if off_s[1] < 0 else PAD_STICK_Y_GAIN
-            stick_off = (off_s[0], off_s[1] * y_gain)
+            # Inward (toward body centre) x travel is anatomically shorter than
+            # outward: left hand inward is +x (user's right), right hand inward -x.
+            inward = (off_s[0] > 0) == (self.side == "left")
+            x_gain = PAD_STICK_X_GAIN_IN if inward else 1.0
+            stick_off = (off_s[0] * x_gain, off_s[1] * y_gain)
             self.stick = stick_vector(stick_off, c.stick_deadzone, c.stick_range)
         self._off_prev = self._off_s    # the "still on the cap" spot the next lift takes off from
         # trigger: middle finger pressing into the grip (analogue by extra bend).
