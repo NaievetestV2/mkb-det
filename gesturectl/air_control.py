@@ -1,15 +1,24 @@
 """Air mode (user-requested extension; the report has only hand and face modes).
 
-* Face   - moves the mouse (head direction, head.HeadMouse) and clicks (winks).
-  Pinch (thumb tip on index tip) also clicks: writing hand = left button (hold
-  to drag), other hand = right button.
-* Writing hand (right by default) - the index fingertip is a pen: index finger
-  out = pen down, any other pose = pen up. A letter is recognised when no ink
-  has been added for `commit_gap` seconds, then typed (English, Thai or digits).
-  With no unfinished letter, its other poses type punctuation.
-* Other hand - poses hold keys (Shift, Ctrl, Alt, Backspace, Enter, ...) for as
-  long as the pose is held, so they combine with writing: hold the Ctrl pose and
-  write 'c' = Ctrl+C. It also switches language/digits and fixes a misread letter.
+Two layouts, chosen by `air_legacy`:
+
+* Split (default): one hand is the mouse hand (`air_mouse_hand`), the other
+  writes. The mouse hand keeps the pose-key map (held modifiers/editing keys,
+  language/digit/fix actions) and its pinch is the primary mouse button; the
+  writing hand only captures strokes (pen + punctuation poses - its key/mouse
+  actions are ignored). With exactly one hand visible, that hand's pinch
+  still clicks (right hand = left button, left hand = right button, as
+  before), so the mouse works one-handed. The face still steers the cursor
+  and winks still click (gesturectl.face_wheel.FaceWheel suppresses those
+  while it is arming/active), and wink + open mouth arms the face wheel of
+  shortcut keys - never Ctrl/Alt (see face_wheel.py and config validation).
+* Legacy (`air_legacy=True`): the original mixed-hand behaviour, unchanged:
+  writing hand = pen/punctuation/pinch-left, other hand = held keys/pinch-
+  right, face = cursor/winks/mouth-toggles-keyboard. No wheel.
+
+In both layouts the writing hand's index fingertip is a pen: index out = pen
+down, any other pose = pen up. A letter is recognised when no ink has been
+added for `commit_gap` seconds, then typed (English, Thai or digits).
 
 A pose must be held `pose_hold` seconds before it acts; keys are released the
 moment the pose changes, the hand leaves the image, or the program pauses/exits.
@@ -24,6 +33,7 @@ from .charsets import CHARSETS, LANGUAGES
 from .commands import Command, KeyDown, KeyUp, MouseDown, MouseUp, Tap, TypeText
 from .config import Config
 from .detector import AirObservation
+from .face_wheel import FaceWheel
 from .filters import OneEuro
 from .geometry import INDEX_TIP, Point
 from .hand_pose import PoseTracker
@@ -92,10 +102,30 @@ class AirControl:
         self.face = HeadMouse(cfg)
         self.writing_side = cfg.writing_hand
         self.other_side = "left" if cfg.writing_hand == "right" else "right"
-        self.writer = PoseKeys(cfg.writing_poses, cfg.pose_hold)
-        self.other = PoseKeys(cfg.other_poses, cfg.pose_hold)
+        # Split mode: the mouse hand is cfg.air_mouse_hand unless that names
+        # the writing hand too, in which case writing wins (see config.py).
+        self.mouse_side = (cfg.air_mouse_hand if cfg.air_mouse_hand != self.writing_side
+                           else self.other_side)
+        self.wheel = None if cfg.air_legacy else FaceWheel(cfg)
+        self.mouse_pinch: PoseKeys | None = None   # split: mouse-hand pinch (both hands up)
+        self.solo_pinch: PoseKeys | None = None    # split: one-hand-visible pinch fallback
+        if cfg.air_legacy:
+            self.writer = PoseKeys(cfg.writing_poses, cfg.pose_hold)
+            self.other = PoseKeys(cfg.other_poses, cfg.pose_hold)
+        else:
+            # Writing hand captures strokes only: pen + text poses survive,
+            # every key:/mouse: action on it becomes rest.
+            writing_only = {p: a for p, a in cfg.writing_poses.items()
+                            if a == "pen" or a.startswith("text:")}
+            self.writer = PoseKeys(writing_only, cfg.pose_hold)
+            # Mouse hand keeps the pose-key map; its pinch is handled by the
+            # dedicated pinch trackers below, not by this map.
+            mouse_map = {p: a for p, a in cfg.other_poses.items() if p != "pinch"}
+            self.other = PoseKeys(mouse_map, cfg.pose_hold)
+            self.mouse_pinch = PoseKeys({"pinch": "mouse:left"}, cfg.pose_hold)
+            self.solo_pinch = PoseKeys({}, cfg.pose_hold)
         self.writer_pose = PoseTracker(cfg.thumb_out)
-        self.other_pose = PoseTracker(cfg.thumb_out)
+        self.other_pose = PoseTracker(cfg.thumb_out)   # mouse hand's tracker (split) / other hand's (legacy)
         self.charset = cfg.charset
         self.language = cfg.charset if cfg.charset in LANGUAGES else LANGUAGES[0]
         self.strokes: list[list[Point]] = []     # camera-pixel coordinates (unmirrored)
@@ -119,6 +149,11 @@ class AirControl:
     @property
     def held_keys(self) -> list[str]:
         return self.other.held + self.writer.held
+
+    @property
+    def wheel_state(self):
+        """FaceWheel snapshot for the overlay (None in legacy mode / inactive)."""
+        return self.wheel.state if self.wheel is not None else None
 
     def _modifiers(self) -> list[str]:
         return [k for k in self.held_keys if k in MODIFIERS]
@@ -241,6 +276,13 @@ class AirControl:
     def update(self, obs: AirObservation | None, size: tuple[int, int], t: float) -> list[Command]:
         obs = obs or AirObservation()
         out = self.face.update(obs.face, size, t)
+        if self.cfg.air_legacy:
+            return out + self._hands_legacy(obs, size, t)
+        return self._update_split(obs, size, t, out)
+
+    def _hands_legacy(self, obs: AirObservation, size, t: float) -> list[Command]:
+        """Original mixed-hand behaviour (air_legacy=True), unchanged."""
+        out: list[Command] = []
         other = obs.hands.get(self.other_side)
         pose = self.other_pose.update(other, obs.world.get(self.other_side))
         cmds, events = self.other.update(pose, t)
@@ -253,10 +295,61 @@ class AirControl:
                            obs.world.get(self.writing_side))
         return out
 
+    def _update_split(self, obs: AirObservation, size, t: float,
+                      face_out: list[Command]) -> list[Command]:
+        """Split layout: mouse hand (poses + pinch), writing hand (strokes
+        only), face wheel on top of the cursor face. See module docstring."""
+        assert self.wheel is not None and self.mouse_pinch is not None and self.solo_pinch is not None
+        yaw = None if self.face.head.calibrating else self.face.head.value[0]
+        wheel_cmds = self.wheel.update(obs.face, t, yaw=yaw)
+        out = [] if self.wheel.suppress_face else list(face_out)
+        if wheel_cmds:
+            self.last = None                     # the wheel key moved the text cursor
+            self.message = f"wheel: {wheel_cmds[0].key}"  # a Tap
+        out += wheel_cmds
+
+        mouse_pts = obs.hands.get(self.mouse_side)
+        mouse_pose = self.other_pose.update(mouse_pts, obs.world.get(self.mouse_side))
+        cmds, events = self.other.update(mouse_pose, t)
+        out += cmds
+        if any(isinstance(c, KeyDown) and c.key not in MODIFIERS for c in cmds):
+            self.last = None
+        for e in events:
+            out += self._event(e)
+        out += self._write(obs.hands.get(self.writing_side), size, t,
+                           obs.world.get(self.writing_side))
+
+        # Pinch clicks: both hands up -> the mouse hand's pinch is the primary
+        # button. Exactly one hand visible -> that hand's pinch clicks by side
+        # (right hand = left button, left hand = right button), so the mouse
+        # keeps working one-handed. The inactive tracker is fed None so a
+        # held button releases the moment the situation changes.
+        present = [s for s in (self.writing_side, self.mouse_side)
+                   if obs.hands.get(s) is not None]
+        if len(present) == 2:
+            out += self.solo_pinch.update(None, t)[0]
+            out += self.mouse_pinch.update(mouse_pose, t)[0]
+        elif len(present) == 1:
+            side = present[0]
+            out += self.mouse_pinch.update(None, t)[0]
+            self.solo_pinch.keymap = {"pinch": f"mouse:{'left' if side == 'right' else 'right'}"}
+            solo_pose = mouse_pose if side == self.mouse_side else self.writer_pose.pose
+            out += self.solo_pinch.update(solo_pose, t)[0]
+        else:
+            out += self.mouse_pinch.update(None, t)[0]
+            out += self.solo_pinch.update(None, t)[0]
+        return out
+
     def finish(self) -> list[Command]:
         """Release every held key and drop unfinished ink (pause / exit)."""
         self.strokes, self.pen = [], False
         out = self.other.release() + self.writer.release()
+        if self.mouse_pinch is not None:
+            out += self.mouse_pinch.release()
+        if self.solo_pinch is not None:
+            out += self.solo_pinch.release()
+        if self.wheel is not None:
+            self.wheel.reset()
         self.writer_pose.reset()
         self.other_pose.reset()
         self.writer.pose = self.other.pose = None
@@ -265,11 +358,24 @@ class AirControl:
     def status(self) -> list[str]:
         """ASCII lines for the preview overlay."""
         ink = f"ink {len(self.strokes)} stroke(s)" if self.strokes else "no ink"
-        lines = [f"mode: air   write: {self.charset}   pen {'DOWN' if self.pen else 'up'}   {ink}",
-                 f"{self.writing_side} hand: {self.writer_pose.pose or '-'}   "
-                 f"{self.other_side} hand: {self.other_pose.pose or '-'}"
-                 f" -> {self.other.action(self.other_pose.pose)}",
-                 f"face: {self.face.gesture}"]
+        if self.cfg.air_legacy:
+            lines = [f"mode: air   write: {self.charset}   pen {'DOWN' if self.pen else 'up'}   {ink}",
+                     f"{self.writing_side} hand: {self.writer_pose.pose or '-'}   "
+                     f"{self.other_side} hand: {self.other_pose.pose or '-'}"
+                     f" -> {self.other.action(self.other_pose.pose)}",
+                     f"face: {self.face.gesture}"]
+        else:
+            lines = [f"mode: air   write: {self.charset}   pen {'DOWN' if self.pen else 'up'}   {ink}"
+                     f"   mouse hand: {self.mouse_side}",
+                     f"{self.mouse_side} hand (mouse): {self.other_pose.pose or '-'}"
+                     f" -> {self.other.action(self.other_pose.pose)}   "
+                     f"{self.writing_side} hand (write): {self.writer_pose.pose or '-'}",
+                     f"face: {self.face.gesture}"]
+            if self.wheel is not None and self.wheel.state is not None:
+                lines.append(f"FACE WHEEL: {self.wheel.state.selected_key}"
+                             f" - swap-eye wink confirms, squeeze both eyes cancels")
+            elif self.wheel is not None and self.wheel.activation_pose:
+                lines.append("FACE WHEEL: hold the wink + open mouth...")
         if self.held_keys:
             lines.append("HELD: " + " + ".join(self.held_keys))
         if self.teach_queue:

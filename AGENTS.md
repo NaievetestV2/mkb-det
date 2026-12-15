@@ -876,6 +876,65 @@ that loop first, because guessing the press mapping again is exactly what has fa
   back to pynput's absolute CGEvent warp - untested there, expect the same problem
   under pointer lock. Tests: `test_windows_look_delivery_is_a_relative_sendinput_event`,
   `test_windows_platform_selects_the_sendinput_mover`.
+- **Never block the Tk thread (Windows freeze, 2026-12-15).** User: app froze on
+  Windows 11 ~50 s in, specifically "when u make a hand gesture". `App.step` runs on
+  the Tk thread; a blocking native call there (`cap.read()` on a wedged Windows
+  camera backend) or an exception escaping `step()` (kills the `after()` chain) =
+  silent permanent freeze. Invariants now: (1) `Camera` reads on a daemon reader
+  thread - `read()` returns only frames new since the last call (else `None`, not a
+  failure); `stalled` (>0.5 s frameless) is what counts toward `camera_retries`;
+  `release()` skips the real release if the reader is wedged in `read()`. (2) `step()`
+  is exception-proof with exactly one reschedule per step. (3) A stage watchdog
+  (3 s, stderr `app stuck for Xs in stage: Y`, once per episode, stages via
+  `Pipeline.stage_hook`) is the first diagnostic for any "app froze" report - read
+  its stage before guessing. pynput's Windows keyboard/mouse audit found NO blocking
+  calls on the gesture path (single SendInput each; VkKeyScan/MapVirtualKey only) -
+  if it still freezes live, the watchdog stage names the culprit. `Executor.execute_all`
+  also wraps each command in try/except now. `tools/diag_look.py` updated to the
+  non-blocking read.
+- **Reach-press buttons are the default (pinch legacy):** face/D-pad buttons press by
+  leaving the cap, landing *still* in a cluster quadrant (right (+0.06,−0.20)/left
+  (−0.06,−0.20) hs, dominant axis → Y/B/A/X or D-pad), held while the thumb stays at
+  the spot; release on return (<0.14 hs), travel ≥0.12 hs from the spot, or lift-off.
+  Entry needs confirmed lift + travel ≥0.08 + still touchdown (`PAD_REACH_STILL`
+  0.035 hs/f, `PAD_REACH_ENTER` 0.20, confirm 2 frames) - gay.jsonl replay: 3 held
+  frames L / 0 R vs 62-85% for a stillness-free latch (v1 rejected by measurement).
+  Pinch (`PINCH_ENTER`/`PINCH_EXTEND`…) kept behind `pad_pinch_buttons` (default
+  False; lab4 recall ~0 even legacy-gated). NOTE: lab3's land-near-centre-and-press
+  style has NO positional signal and cannot fire reach-press either - the user must
+  land OUT at the button spot and stay; a guided stay-out take is the missing live
+  validation. Stick lightened (seasoneed "heavy to move"): `PAD_OFF_SMOOTH` 0.45→0.60
+  (90% step in 2.5f vs 3.9f) + `PAD_STICK_GAIN` 1.15 module constant (effective full
+  travel ~0.157 hs; config equivalent stick_range≈0.16 - don't stack both). Clicks
+  loosened: `PINCH_ON/OFF` 0.35/0.50→0.42/0.57, curl bands 95/130→90/122 (raising them
+  was measured BACKWARDS: fist frames fell - loosening curled-entry means LOWERING
+  both); live_play14-19 replay: pinch episodes 43→74, fist unchanged-ish.
+- **Multi-person pad identity (stable slots + binding hysteresis):** `assign_players`
+  no longer re-sorts players by face size per frame (19 size-order swaps in 694
+  two-face frames of two_players2.jsonl used to swap pads when player 2 leaned in).
+  Faces match stable slots by nose position (gate 2 fw, freed after 45 missed frames,
+  full reset when no face matches); a hand is a candidate only for its nearest face's
+  slot; each (player, side) stays bound and rebinds only after a challenger wins 5
+  consecutive frames. Player 0 now comes from `hands_all` too - the legacy
+  `obs.hands` belonged to the OTHER face's neighbourhood in ~70% of two-face frames
+  (the literal "player 2's hands drive pad 1"). Replay: pad teleports 59 → 18.
+  `GamepadControl` owns the state dict (`_assign_state`, cleared on recalibrate);
+  `players=1` is byte-for-byte the legacy path. Skin-tone identity was dropped: the
+  seam is landmarks-only and recordings carry no pixels to validate colour against.
+- **Air split + face wheel (default; `air_legacy: true` restores old air):** one hand
+  is the mouse hand (`air_mouse_hand`, default "left" - opposite the writing-hand
+  default so both keys don't collide; pinch = primary button, pose-key map), the
+  other only writes strokes; with one hand visible its pinch clicks by side (solo
+  fallback, so one-handed use works). Face wheel (`gesturectl/face_wheel.py`):
+  wink-one-eye + open mouth held 0.45 s arms it; head yaw selects among
+  `face_wheel_keys` (default tab/esc/delete/backspace/f5/home/end); closing the OTHER
+  eye 0.35 s confirms (a both-eyes blink was rejected - involuntary blinks happen
+  while aiming and must never fire); both-eye squeeze cancels; face loss exits
+  silently. Ctrl/Alt/Shift/Cmd are REJECTED from `face_wheel_keys` by config
+  validation - the face is too faulty to hold a modifier (user's rule). While the
+  wheel arms/is active, HeadMouse output (wink-click, mouth keyboard toggle) is
+  suppressed. Unmeasured on a real face: EAR baselines/mouth threshold/hold times are
+  synthetic-tuned only.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

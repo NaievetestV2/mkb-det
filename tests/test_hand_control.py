@@ -1,4 +1,6 @@
 """Hand mode logic (report table 6) on synthetic landmarks."""
+import math
+
 import pytest
 
 import synth
@@ -143,3 +145,51 @@ def test_finish_releases_drag():
     synth.run(c, frames(synth.pinch_index, 1.0))
     assert c.finish() == [Release()]
     assert c.finish() == []
+
+
+# --- natural-curl clicking (PoseTracker bands loosened from 0.35/95-130) --------------
+# User verdict: "clicking is too hard on all modes that use hand". The synth
+# poses pinch fingertip-to-fingertip and fist fully folded; a real hand holds
+# a natural pinch ~0.4 palm widths apart and a relaxed fist curls ~120-150
+# degrees. Both must latch now (live_play14-19 replay: pinch episodes 43 -> 74,
+# fist episodes 128 -> 132 at PINCH_ON 0.42 / CURL 90/122).
+def _to3d(pts):
+    return [(x / 1000, y / 1000, 0.0) for x, y in pts]
+
+
+def test_a_natural_pinch_latches():
+    """A thumb held ~0.40 palm widths from the index tip (a natural pinch, not
+    a fingertip touch) reads "pinch" - the old PINCH_ON 0.35 missed every one."""
+    from gesturectl.hand_pose import PoseTracker
+    pts = [list(p) for p in synth.pinch_index()]
+    tip = pts[8]
+    dist = 0.40 * ((pts[5][0] - pts[17][0]) ** 2 + (pts[5][1] - pts[17][1]) ** 2) ** 0.5
+    pts[4] = [tip[0] + dist, tip[1]]
+    pts = [tuple(p) for p in pts]
+    assert PoseTracker().raw(pts, _to3d(pts)) == "pinch"
+    far = [tuple(p) for p in pts]
+    far[4] = (tip[0] + dist * 2.2, tip[1])                  # clearly open: no latch
+    assert PoseTracker().raw(far, _to3d(far)) != "pinch"
+
+
+def test_a_natural_curl_fist_latches():
+    """A relaxed fist curling each finger ~130 degrees at the PIP (inside the
+    old 95/130 band's dead zone) reads "fist" and stays latched."""
+    from gesturectl.hand_pose import PoseTracker, finger_curl
+    pts = synth.hand(index=True, middle=True, ring=True, pinky=True, thumb=False)
+    w = [list(p) for p in _to3d(pts)]
+    for base in (5, 9, 13, 17):                             # bend every finger at its PIP
+        pip = (w[base + 1][0], w[base + 1][1])
+        a = math.radians(115)      # + the ~18 deg wrist->MCP->PIP joint = ~133 total
+        for i in (base + 2, base + 3):
+            dx, dy = w[i][0] - pip[0], w[i][1] - pip[1]
+            seg = math.hypot(dx, dy)
+            w[i] = (w[i][0], pip[1] + dy * math.cos(a), seg * math.sin(a))
+    curl = finger_curl([tuple(p) for p in w], (0, 5, 6, 7, 8))
+    assert 120 < curl < 145                                 # the natural-curl band in question
+    pts2 = [(p[0] * 1000, p[1] * 1000) for p in w]
+    tr = PoseTracker()
+    pose = None
+    for _ in range(5):
+        pose = tr.update(pts2, [tuple(p) for p in w])
+    assert pose == "fist"

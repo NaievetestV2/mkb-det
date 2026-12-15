@@ -52,13 +52,21 @@ from collections import Counter as _Counter, deque as _deque
 
 FINGER_CHAINS = {"index": (0, 5, 6, 7, 8), "middle": (0, 9, 10, 11, 12),
                  "ring": (0, 13, 14, 15, 16), "pinky": (0, 17, 18, 19, 20)}
-CURL_STRAIGHT, CURL_BENT = 95.0, 130.0      # hysteresis: extended below 95, curled above 130
+CURL_STRAIGHT, CURL_BENT = 90.0, 122.0      # hysteresis: extended below 90, curled above 122
 CURL_RELAXED = {"ring": (120.0, 145.0), "pinky": (120.0, 145.0)}
 # Ring/pinky often cannot straighten further in isolation (shared extensors):
 # their enter/exit bands are relaxed so "pull the ring out alone" registers
 # (play15 live). A real fist curls them 180+ degrees - still folded here.
+# The index/middle bands were loosened from 95/130 (user: "clicking is too
+# hard"): replaying live_play14-19 through PoseTracker, a natural ~105-140
+# degree curl (18% of index frames on those takes) now counts curled sooner
+# and stays curled through wobble, without the fist stealing "open" frames.
 THUMB_IN, THUMB_OUT = 0.85, 1.0             # hysteresis on the 3D thumb ratio
-PINCH_ON, PINCH_OFF = 0.35, 0.5             # thumb tip - index tip / palm width: "pinch" pose
+PINCH_ON, PINCH_OFF = 0.42, 0.57            # thumb tip - index tip / palm width: "pinch" pose
+# Was 0.35/0.50: a natural pinch holds the tips ~0.4 palm widths apart, so the
+# old band needed a fingertip-touching pinch to latch at all. On
+# live_play14-19 this takes pinched frames 4.7% -> 6.8% and pinch episodes
+# 43 -> 74, at a small fist-frame cost (see the fist note above).
 PINCH_MAX_INDEX_CURL = 175.0
 
 

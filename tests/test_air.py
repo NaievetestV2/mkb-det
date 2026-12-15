@@ -15,8 +15,10 @@ from conftest import ASSETS, ROOT, needs_assets, needs_models
 from gesturectl import air_keymap as km
 from gesturectl.air_control import AirControl, PoseKeys
 from gesturectl.charsets import CHARSETS
-from gesturectl.commands import KeyDown, KeyUp, Move, Tap, TypeText
+from gesturectl.commands import Click, KeyDown, KeyUp, MouseDown, MouseUp, Move, Tap, TypeText
 from gesturectl.config import Config
+from gesturectl.face_wheel import (FaceWheel, WheelState, eye_aspect_ratios, face_width,
+                                   mouth_height_ratio, segment_index)
 from gesturectl.detector import AirObservation, assign_hands
 from gesturectl.hand_pose import classify_pose
 from gesturectl.output import Executor, RecordingBackend
@@ -375,7 +377,10 @@ def test_other_hand_keys_and_release_when_hand_leaves():
 
 
 def test_both_hands_can_hold_keys_at_once():
-    cfg = toy_cfg(writing_poses={"fist": "key:w"})
+    # Legacy mixed-hand semantics: the writing hand can hold a key too. In
+    # split mode (default) the writing hand only captures strokes, so this
+    # old behaviour is pinned to air_legacy=True.
+    cfg = toy_cfg(writing_poses={"fist": "key:w"}, air_legacy=True)
     d = make(cfg)
     d.frame(right=synth.pose("fist"), left=synth.pose("fist"), n=15)
     assert set(d.keys()) == {KeyDown("w"), KeyDown("shift")}
@@ -489,6 +494,214 @@ def test_shipped_templates_read_simple_finger_paths(charset, shape, expected):
     d = make(Config(charset=charset), load_recognizer())
     d.write([(200 + x, 150 + y) for x, y in shape]).lift()
     assert len(d.keys()) == 1 and expected in d.c.last.candidates
+
+
+# --- split hands, face wheel, legacy mode ------------------------------------------------
+def prime_face(d, n=30):
+    """Open-eyes frames: HeadMouse/FaceWheel learn baselines + the neutral pose."""
+    return d.frame(face=synth.face(), n=n)
+
+
+def arm_wheel(d, eye="right", n=20):
+    """Wink one subject eye with the mouth open, past wheel_hold (0.45 s)."""
+    wink = {"left_open": False} if eye == "left" else {"right_open": False}
+    return d.frame(face=synth.face(mouth_open=True, **wink), n=n)
+
+
+def test_face_wheel_landmark_metrics_on_synthetic_faces():
+    open_face = synth.face()
+    shut = synth.face(left_open=False, right_open=False, mouth_open=True)
+    assert face_width(open_face) == 120.0
+    ear_l, ear_r = eye_aspect_ratios(open_face)
+    assert (ear_l, ear_r) == pytest.approx((0.30, 0.30))
+    ear_l, ear_r = eye_aspect_ratios(shut)
+    assert (ear_l, ear_r) == pytest.approx((0.05, 0.05))
+    assert mouth_height_ratio(open_face) == pytest.approx(2 / 120)
+    assert mouth_height_ratio(shut) == pytest.approx(24 / 120)
+
+
+def test_segment_index_centres_and_clamps():
+    assert segment_index(0.0, 7, 0.15) == 3
+    assert segment_index(-0.15, 7, 0.15) == 0
+    assert segment_index(0.15, 7, 0.15) == 6
+    assert segment_index(-10.0, 7, 0.15) == 0      # far past the range: clamps, never wraps
+    assert segment_index(10.0, 7, 0.15) == 6
+    assert segment_index(0.3, 1, 0.15) == 0
+
+
+def test_face_wheel_standalone_activate_select_confirm():
+    w = FaceWheel(Config())
+    t = 0.0
+    for _ in range(30):                            # learn baselines + neutral
+        assert w.update(synth.face(), t) == []
+        t += DT
+    for _ in range(20):                            # wink subject-right + mouth open
+        assert w.update(synth.face(right_open=False, mouth_open=True), t) == []
+        t += DT
+    assert w.state is not None and w.state.selected_key == "backspace"   # neutral = middle
+    cmds = []
+    for _ in range(20):                            # swapped wink confirms, yaw supplied
+        cmds += w.update(synth.face(left_open=False), t, yaw=0.5)
+        t += DT
+    assert cmds == [Tap("end")]
+    assert w.state is None
+
+
+def test_wheel_activate_yaw_select_then_swapped_wink_taps_key():
+    d = toy()
+    prime_face(d)
+    arm_wheel(d)
+    assert d.c.wheel.state is not None
+    assert not any(isinstance(c, (Click, Tap)) for c in d.out)   # the arming wink must not click
+    # nose +x pixels = user turned LEFT = first key; nose -x = RIGHT = last key
+    d.frame(face=synth.face(nose=(60.0, 0.0)), n=20)
+    assert d.c.wheel.state.selected_key == "tab"
+    d.frame(face=synth.face(), n=60)
+    assert d.c.wheel.state.selected_key == "backspace"
+    d.frame(face=synth.face(nose=(-60.0, 0.0)), n=20)
+    assert d.c.wheel.state.selected_key == "end"
+    # Close the OTHER eye to confirm, keeping the head turned (selection is
+    # the live yaw at the confirm moment, settled after the hold).
+    d.frame(face=synth.face(left_open=False, nose=(-60.0, 0.0)), n=20)
+    assert d.keys() == [Tap("end")]
+    assert d.c.wheel.state is None
+
+
+def test_normal_blink_talking_and_plain_wink_never_arm_the_wheel():
+    d = toy()
+    prime_face(d)
+    # Blink: BOTH eyes close (even with the mouth open) - fails the one-eye rule.
+    d.frame(face=synth.face(left_open=False, right_open=False, mouth_open=True), n=12)
+    d.frame(face=synth.face(mouth_open=True), n=5)
+    assert d.c.wheel.state is None
+    # Talking: mouth flaps open/closed with both eyes open.
+    for i in range(30):
+        d.frame(face=synth.face(mouth_open=(i % 3 == 0)))
+    assert d.c.wheel.state is None
+    # Plain wink, mouth closed: the old wink click may fire, the wheel must not.
+    d.frame(face=synth.face(right_open=False), n=20)
+    assert d.c.wheel.state is None
+    assert not any(isinstance(c, Tap) for c in d.out)
+
+
+def test_face_lost_exits_wheel_without_firing_and_squeeze_cancels():
+    d = toy()
+    prime_face(d)
+    arm_wheel(d)
+    assert d.c.wheel.state is not None
+    d.frame(face=None, n=3)
+    assert d.c.wheel.state is None and not any(isinstance(c, Tap) for c in d.out)
+
+    d2 = toy()
+    prime_face(d2)
+    arm_wheel(d2)
+    d2.frame(face=synth.face(left_open=False, right_open=False), n=25)   # both-eye squeeze
+    assert d2.c.wheel.state is None and not any(isinstance(c, Tap) for c in d2.out)
+
+
+def test_split_mouse_hand_holds_keys_writing_hand_only_writes():
+    d = toy()
+    assert (d.c.mouse_side, d.c.writing_side) == ("left", "right")   # split defaults
+    shift = synth.pose("fist")                                       # mouse-hand pose map
+    d.frame(right=synth.pose("open"), left=shift, n=10)
+    assert d.keys() == [KeyDown("shift")]
+    d.write(CIRCLE, left=shift).lift(left=shift)
+    assert d.keys()[1:] == [KeyUp("shift"), TypeText("O"), KeyDown("shift")]
+
+    cfg = toy_cfg(writing_poses={"fist": "key:w"}, air_legacy=False)
+    d2 = make(cfg)
+    d2.frame(right=synth.pose("fist"), left=synth.pose("open"), n=15)
+    assert KeyDown("w") not in d2.keys()        # writing hand: key actions ignored in split
+
+
+def test_split_pinch_mouse_hand_both_present_and_solo_fallback():
+    # Both hands up: writing-hand pinch does nothing, mouse-hand pinch clicks left.
+    d = toy()
+    d.frame(right=synth.pinch_index(), left=synth.pose("open"), n=20)
+    assert not any(isinstance(c, MouseDown) for c in d.out)
+    d.frame(right=synth.pose("open"), left=synth.pinch_index(), n=20)
+    assert MouseDown("left") in d.keys()
+    d.frame(right=synth.pose("open"), left=synth.pose("open"), n=5)
+    assert MouseUp("left") in d.keys()
+
+    # One hand only: pinch still clicks, by side (right hand = left button...).
+    solo_r = toy()
+    solo_r.frame(right=synth.pinch_index(), n=20)
+    assert solo_r.keys() == [MouseDown("left")]
+    # (...left hand = right button), whichever hand is showing.
+    solo_l = toy()
+    solo_l.frame(left=synth.pinch_index(), n=20)
+    assert solo_l.keys() == [MouseDown("right")]
+    solo_l.frame(left=synth.pose("open"), n=5)
+    assert solo_l.keys()[-1] == MouseUp("right")
+
+
+def test_legacy_mode_old_hands_and_no_wheel():
+    d = make(toy_cfg(air_legacy=True))
+    d.c.charset = "t"
+    assert d.c.wheel is None and d.c.wheel_state is None
+    # Old mixed semantics: writing-hand pinch (other hand present) = left click.
+    d.frame(right=synth.pinch_index(), left=synth.pose("open"), n=20)
+    assert MouseDown("left") in d.keys()
+    d.frame(right=synth.pose("open"), left=synth.pose("open"), n=5)
+    # The wheel arming pose must never produce a wheel (or a Tap) in legacy.
+    d2 = make(toy_cfg(air_legacy=True))
+    prime_face(d2)
+    arm_wheel(d2, n=25)
+    assert d2.c.wheel_state is None
+    assert not any(isinstance(c, Tap) for c in d2.out)
+
+
+@pytest.mark.parametrize("keys", [["ctrl"], ["tab", "alt"], ["shift"], ["cmd"],
+                                  ["tab", "tab"], ["hyper"], [], ["tab", "ctrl+c"]])
+def test_face_wheel_keys_reject_modifiers_and_bad_keys(keys):
+    with pytest.raises(ValueError):
+        Config.from_dict({"face_wheel_keys": keys})
+
+
+def test_face_wheel_keys_must_be_a_list_and_defaults_are_modifier_free():
+    with pytest.raises(ValueError):
+        Config.from_dict({"face_wheel_keys": "tab"})
+    cfg = Config()
+    assert cfg.face_wheel_keys == ["tab", "esc", "delete", "backspace", "f5", "home", "end"]
+    assert Config.from_dict({"face_wheel_keys": ["f5", "home"]}).face_wheel_keys == ["f5", "home"]
+
+
+@pytest.mark.parametrize("bad", ["middle", 1, ""])
+def test_air_mouse_hand_is_validated(bad):
+    with pytest.raises(ValueError):
+        Config.from_dict({"air_mouse_hand": bad})
+
+
+def test_air_mouse_hand_colliding_with_writing_hand_falls_back_to_opposite():
+    c = AirControl(Config(writing_hand="left"), toy_recognizer())
+    assert (c.writing_side, c.mouse_side) == ("left", "right")   # writing wins
+
+
+def test_overlay_draws_wheel_only_when_given_and_active():
+    from gesturectl import overlay
+    frame = np.zeros((480, 640, 3), np.uint8)
+    plain = overlay.draw(frame.copy(), [], [])
+    wheel = WheelState(tuple(Config().face_wheel_keys), 3)
+    drawn = overlay.draw(frame.copy(), [], [], wheel=wheel)
+    assert drawn.shape == plain.shape
+    assert np.any(drawn != plain)
+    assert drawn[240 + 70, 320].tolist() != plain[240 + 70, 320].tolist()   # selected segment
+    inactive = overlay.draw(frame.copy(), [], [], wheel=WheelState(wheel.keys, 3, active=False))
+    assert np.array_equal(inactive, plain)
+
+
+def test_pipeline_air_result_carries_wheel_state():
+    frames = [AirObservation(synth.face(), {}) for _ in range(30)]
+    frames += [AirObservation(synth.face(right_open=False, mouth_open=True), {}) for _ in range(20)]
+    cfg = Config()
+    pipe = Pipeline("air", FakeAirDetector(frames), Executor(RecordingBackend(), (640, 480), cfg),
+                    cfg, control=AirControl(cfg, toy_recognizer()))
+    frame = np.zeros((480, 640, 3), np.uint8)
+    res = None
+    for i in range(len(frames)):
+        res = pipe.process(frame, i * DT)
+    assert res.wheel is not None and res.wheel.selected_key in cfg.face_wheel_keys
 
 
 # --- executor and pipeline ------------------------------------------------------------

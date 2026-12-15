@@ -430,7 +430,10 @@ class Executor:
 
     def execute_all(self, cmds: list[Command], t: float) -> None:
         for cmd in cmds:
-            self.execute(cmd, t)
+            try:
+                self.execute(cmd, t)
+            except Exception as exc:    # one bad command must not kill the rest of the frame
+                print(f"warning: dropping command {cmd!r} after error: {exc}", file=sys.stderr)
 
     def safe_stop(self) -> None:
         """Never leave a mouse button, key or gamepad input held (exit, pause, crash)."""

@@ -913,6 +913,16 @@ def pad(**cfg):
     return Driver(GamepadControl(Config(**cfg), players=players), world=True)
 
 
+def pinch_pad(**cfg):
+    """Legacy pinch buttons (pad_pinch_buttons=True, set as an attribute until
+    the config field lands - PadHand reads it via getattr with a False default,
+    so reach-press is the default in pad())."""
+    players = cfg.pop("players", 1)
+    c = Config(**cfg)
+    c.pad_pinch_buttons = True
+    return Driver(GamepadControl(c, players=players), world=True)
+
+
 def last_state(d):
     return [c for c in d.out if isinstance(c, PadUpdate)][-1].state
 
@@ -1147,7 +1157,7 @@ def test_pinch_needs_a_differentially_extended_finger():
     must not fire - the fingertip has to be extended out to meet the thumb, and
     extended MORE than the other fingers (grip loosening during a hard push
     extends them all together)."""
-    d = pad().frame(left=grip(), right=grip(), n=10)
+    d = pinch_pad().frame(left=grip(), right=grip(), n=10)
     near = grip()                                       # thumb 0.24 hand sizes from the
     size = max(math.dist(near[0], near[9]), math.dist(near[5], near[17]))
     near[4] = (near[8][0] + 0.24 * size, near[8][1])    # bent index tip, thumb near it
@@ -1184,7 +1194,7 @@ def test_a_hard_stick_push_releases_a_loose_pinch():
     """A latched pinch must never freeze the stick: pushing the thumb hard away
     from the fingertip is the user asking for the stick, instantly - no waiting
     for the distance to drift past the exit threshold while the stick sits dead."""
-    d = pad().frame(left=grip(), right=grip(), n=10)
+    d = pinch_pad().frame(left=grip(), right=grip(), n=10)
     near = grip(index="straight")
     size = max(math.dist(near[0], near[9]), math.dist(near[5], near[17]))
     near[4] = (near[8][0] + 0.25 * size, near[8][1])
@@ -1200,17 +1210,19 @@ def test_inward_deflection_gets_extra_gain():
     """gay.jsonl #3 live: full right on the LEFT stick and full left on the RIGHT
     stick are hard to reach - inward thumb travel (toward body centre) is
     anatomically shorter than outward. Same thumb distance must deflect further
-    inward than outward, both hands."""
+    inward than outward, both hands. (Excursion 0.10, was 0.14: PAD_STICK_GAIN
+    lightened the stick, so at 0.14 the outward side now saturates too and the
+    inward/outward gap the gain exists to create is no longer visible.)"""
     d = pad().frame(left=grip(side="left"), right=grip(), n=10)
-    d.frame(left=grip(side="left", thumb=(0.14, 0)), n=10)    # left thumb -> user's right (inward)
+    d.frame(left=grip(side="left", thumb=(0.10, 0)), n=10)    # left thumb -> user's right (inward)
     inward_l = last_state(d).lx
-    d.frame(left=grip(side="left", thumb=(-0.14, 0)), n=10)   # left thumb -> user's left (outward)
+    d.frame(left=grip(side="left", thumb=(-0.10, 0)), n=10)   # left thumb -> user's left (outward)
     outward_l = last_state(d).lx
     assert inward_l > 0.9 and outward_l < -0.3
     assert inward_l > abs(outward_l) + 0.2
-    d.frame(right=grip(thumb=(-0.14, 0)), n=10)               # right thumb -> user's left (inward)
+    d.frame(right=grip(thumb=(-0.10, 0)), n=10)               # right thumb -> user's left (inward)
     inward_r = last_state(d).rx
-    d.frame(right=grip(thumb=(0.14, 0)), n=10)                # right thumb -> user's right (outward)
+    d.frame(right=grip(thumb=(0.10, 0)), n=10)                # right thumb -> user's right (outward)
     outward_r = last_state(d).rx
     assert inward_r < -0.9 and outward_r > 0.3
     assert abs(inward_r) > outward_r + 0.2
@@ -1220,14 +1232,23 @@ def test_centre_creep_is_clamped_so_extremes_stay_reachable():
     """Repeated landings at a pushed spot pull the centre only part-way each time
     (PAD_RECENTRE_PULL) AND never more than PAD_CENTRE_CLAMP from the startup
     centre: the spot must still deflect hard after many cycles, instead of
-    becoming the centre and eating the direction (gay.jsonl #2/#3)."""
+    becoming the centre and eating the direction (gay.jsonl #2/#3).
+
+    Reach-press changed what a far travelled landing IS: lift + travel + land
+    in a quadrant now presses (held) instead of recentring, so these cycles
+    press D-pad left while the thumb stays out - the centre must not move onto
+    the spot either way, and afterwards the same spot pushed on-cap (no lift)
+    still deflects to the extreme."""
     d = pad().frame(left=grip(side="left"), right=grip(), n=10)
     spot = grip(side="left", thumb=(-0.50, 0))
     for _ in range(4):
         d.up(left=spot, n=7)
         d.frame(left=spot, n=5)
-        d.frame(left=spot, n=40)
-    assert d.c.states[0].lx < -0.4     # extreme still deflects; centre stopped at the clamp
+        assert "left" in last_state(d).buttons and last_state(d).lx == 0.0   # held press
+        d.frame(left=grip(side="left"), n=4)                                  # thumb back: release
+        assert "left" not in last_state(d).buttons
+    d.frame(left=spot, n=10)                       # on-cap push to the same spot
+    assert d.c.states[0].lx < -0.4     # extreme still deflects; centre never crept there
 
 
 def test_a_detector_blip_holds_the_stick_but_a_real_loss_releases():
@@ -1260,12 +1281,12 @@ def test_a_hand_half_out_of_frame_rests_the_stick():
 
 
 def test_pinching_a_fingertip_presses_its_button():
-    """Face/D-pad buttons are pinches now (lab3/lab4): lift-and-land cannot hold
-    a button in air (the thumb settles back to centre), while a pinch is holdable.
-    The named finger extends out to meet the thumb (differential extension - see
+    """Legacy pinch buttons (pad_pinch_buttons=True; reach-press is the default
+    now - see test_reach_press_*): the named finger extends out to meet the
+    thumb (differential extension - see
     test_pinch_needs_a_differentially_extended_finger). Index=A, middle=B,
     ring=X, pinky=Y on the right; mirrored on the left (index=down ... pinky=up)."""
-    d = pad().frame(left=grip(), right=grip(), n=10)
+    d = pinch_pad().frame(left=grip(), right=grip(), n=10)
     for tip, btn, kw in ((8, "a", dict(index="straight")), (12, "b", dict(middle=True)),
                          (16, "x", dict(ring=True)), (20, "y", dict(pinky=True))):
         d.frame(right=pinched(tip, **kw), n=4)
@@ -1304,7 +1325,7 @@ def test_returning_to_the_stick_after_a_pinch_never_presses_one():
     must NOT recentre the stick onto the fingertip spot - lab4 logged 14 such
     recentres and the stick agreement collapsed to chance. The centre the user
     had before the pinch is the centre after it."""
-    d = pad().frame(left=grip(), right=grip(), n=10)
+    d = pinch_pad().frame(left=grip(), right=grip(), n=10)
     d.frame(right=pinched(12, middle=True), n=4)                  # pinch middle (extended): B held
     assert "b" in last_state(d).buttons
     d.frame(right=grip(), n=4)                                  # thumb back on the cap
@@ -1313,6 +1334,73 @@ def test_returning_to_the_stick_after_a_pinch_never_presses_one():
     assert (s.rx, s.ry) == (0.0, 0.0)                           # stick centred again
     d.frame(right=grip(thumb=(0.30, 0)), n=5)                   # centre unmoved by the pinch
     assert last_state(d).rx > 0.5
+
+
+def test_reach_press_holds_until_the_thumb_returns():
+    """Default buttons are reach-presses now (pinch recall ~0 on lab4; user asked
+    for buttons without pinch mode): lift off the cap, travel into a quadrant,
+    and the button HOLDS - through the landing and while the thumb stays out -
+    releasing only when the thumb comes back to the stick neighbourhood. The
+    centre never moves onto the press spot, so the stick after release reads
+    from the pre-press centre."""
+    d = pad().frame(left=grip(), right=grip(), n=10)
+    d.up(right=grip(thumb=(0.35, 0)), n=6)                  # lift + travel right (B quadrant)
+    assert (last_state(d).rx, last_state(d).ry) == (0.0, 0.0)   # lifted: stick sprung out
+    d.frame(right=grip(thumb=(0.35, 0)), n=4)               # land STILL there: press latches...
+    s = last_state(d)
+    assert "b" in s.buttons and s.rx == 0.0                 # ...and STAYS held (lab3 fix)
+    assert "b" in last_state(d).buttons
+    d.frame(right=grip(thumb=(0.35, 0)), n=20)              # held indefinitely, no give-up release
+    assert "b" in last_state(d).buttons
+    d.frame(right=grip(), n=4)                              # thumb back on the cap: released
+    s = last_state(d)
+    assert s.buttons == set() and (s.rx, s.ry) == (0.0, 0.0)
+    d.frame(right=grip(thumb=(0.30, 0)), n=6)               # centre unmoved by the press
+    assert last_state(d).rx > 0.5
+
+
+def test_reach_press_directions_follow_the_cluster():
+    """Dominant direction from the cluster centre: right hand up=Y right=B
+    down=A left=X; left hand is the D-pad in the same geometry."""
+    d = pad().frame(left=grip(side="left"), right=grip(), n=10)
+    for thumb, btn in (((0, -0.35), "y"), ((0.35, 0), "b"), ((0, 0.35), "a"), ((-0.35, 0), "x")):
+        d.up(right=grip(thumb=thumb), n=6)
+        d.frame(right=grip(thumb=thumb), n=3)
+        assert btn in last_state(d).buttons, thumb
+        d.frame(right=grip(), n=4)
+        assert btn not in last_state(d).buttons
+    for thumb, btn in (((0, -0.35), "up"), ((0.35, 0), "right"), ((0, 0.35), "down"), ((-0.35, 0), "left")):
+        d.up(left=grip(side="left", thumb=thumb), n=6)
+        d.frame(left=grip(side="left", thumb=thumb), n=3)
+        assert btn in last_state(d).buttons, thumb
+        d.frame(left=grip(side="left"), n=4)
+        assert btn not in last_state(d).buttons
+
+
+def test_a_plain_stick_push_never_presses():
+    """The reach gate needs a lift: pushing the stick hard on-cap - every
+    direction, past PAD_REACH_ENTER - deflects the stick and presses nothing
+    (the gay.jsonl false-fire check: button-held frames during pushes ~0)."""
+    d = pad().frame(left=grip(side="left"), right=grip(), n=10)
+    for thumb in ((0.45, 0), (-0.45, 0), (0, 0.45), (0, -0.45), (0.35, 0.35)):
+        d.frame(right=grip(thumb=thumb), n=6)
+        s = last_state(d)
+        assert not (s.buttons & {"a", "b", "x", "y"}), thumb
+        assert max(abs(s.rx), abs(s.ry)) > 0.5, thumb
+        d.frame(right=grip(), n=4)
+
+
+def test_a_reach_press_holds_through_a_detector_blip():
+    """PAD_GAP_FRAMES holds a latched reach-press through a brief dropout like
+    it holds the stick; past the gap the hand is gone and the press releases."""
+    d = pad().frame(left=grip(), right=grip(), n=10)
+    d.up(right=grip(thumb=(0.35, 0)), n=6)
+    d.frame(right=grip(thumb=(0.35, 0)), n=3)               # still landing: press latched
+    assert "b" in last_state(d).buttons
+    d.frame(n=PAD_GAP_FRAMES)                               # both hands undetected, within the hold
+    assert "b" in last_state(d).buttons                     # press held, not flickered off
+    d.frame(n=1)                                            # one frame past the hold
+    assert "b" not in last_state(d).buttons
 
 
 def test_stick_x_is_the_users_right_on_both_hands():
@@ -1518,6 +1606,78 @@ def test_gamepad_two_players_each_get_their_own_pad():
     assert pads[0].state == NEUTRAL and pads[1].state.rx > 0.3
 
 
+def _mp_blob(x, y):
+    return [(float(x), float(y))] * 21
+
+
+def _mp_scaled(face, cx, cy, s):
+    return [(cx + (x - cx) * s, cy + (y - cy) * s) for x, y in face]
+
+
+def test_face_size_swap_does_not_swap_the_pads():
+    """Player indices follow the PERSON (nose tracked across frames), not the
+    detector's biggest-first order: player 2 leaning in (bigger face, listed
+    first) must keep pad 1, and player 0's pad must keep player 0's hands."""
+    f_a, f_b = synth.face(), [(x + 400, y) for x, y in synth.face()]
+    a_l, a_r = _mp_blob(430, 420), _mp_blob(210, 420)
+    b_l, b_r = _mp_blob(830, 420), _mp_blob(610, 420)
+    state: dict = {}
+    def obs(faces):
+        return AirObservation(face=faces[0], hands={"left": a_l, "right": a_r},
+                              faces=faces, hands_all=[a_l, a_r, b_l, b_r])
+    for _ in range(3):
+        got = assign_players(obs([f_a, f_b]), 2, state)
+    assert got[0][0] is a_l and got[0][1] is a_r
+    assert got[1][0] is b_l and got[1][1] is b_r
+    f_b_big = _mp_scaled(f_b, 720, 270, 1.8)      # player 2 leans in: now biggest
+    for _ in range(3):
+        got = assign_players(obs([f_b_big, f_a]), 2, state)
+    assert got[0][0] is a_l and got[0][1] is a_r   # pads did NOT swap with size order
+    assert got[1][0] is b_l and got[1][1] is b_r
+
+
+def test_hovering_hand_stays_bound_through_candidate_jitter():
+    """A neighbouring hand that alternately wins player 0's candidate slot for a
+    single frame (it crosses nearer player 0's nose, then back) must not steal
+    the binding: the bound hand keeps driving pad 0 every frame."""
+    f_a, f_b = synth.face(), [(x + 400, y) for x, y in synth.face()]
+    a_l, a_r = _mp_blob(470, 420), _mp_blob(210, 420)
+    b_l, b_r = _mp_blob(830, 420), _mp_blob(610, 420)
+    intruder = _mp_blob(380, 420)       # nearer A's nose than a_l: wins candidate when present
+    state: dict = {}
+    def obs(hands):
+        return AirObservation(face=f_a, hands={"left": a_l, "right": a_r},
+                              faces=[f_a, f_b], hands_all=hands)
+    base = [a_l, a_r, b_l, b_r]
+    for _ in range(3):
+        assign_players(obs(base), 2, state)
+    for i in range(12):
+        hands = base + [intruder] if i % 2 else base
+        got = assign_players(obs(hands), 2, state)
+        assert got[0][0] is a_l, f"frame {i}: pad 0 left was stolen by the jittering hand"
+
+
+def test_crossing_hand_rebinds_only_after_sustained_evidence():
+    """A challenger hand that stays the candidate for 5+ frames takes over the
+    slot; before that the bound hand still drives the pad."""
+    f_a, f_b = synth.face(), [(x + 400, y) for x, y in synth.face()]
+    a_l, a_r = _mp_blob(470, 420), _mp_blob(210, 420)
+    b_l, b_r = _mp_blob(830, 420), _mp_blob(610, 420)
+    crosser = _mp_blob(380, 420)        # sustained: nearer A's nose than a_l every frame
+    state: dict = {}
+    def obs(hands):
+        return AirObservation(face=f_a, hands={"left": a_l, "right": a_r},
+                              faces=[f_a, f_b], hands_all=hands)
+    for _ in range(3):
+        assign_players(obs([a_l, a_r, b_l, b_r]), 2, state)
+    got = None
+    for i in range(4):                  # evidence gathering: still bound to a_l
+        got = assign_players(obs([a_l, a_r, b_l, b_r, crosser]), 2, state)
+        assert got[0][0] is a_l, f"frame {i}: rebound too early"
+    got = assign_players(obs([a_l, a_r, b_l, b_r, crosser]), 2, state)
+    assert got[0][0] is crosser         # 5th consecutive frame: sustained, rebind
+
+
 def test_recording_gamepad_keeps_players_separate():
     from gesturectl.gamepad import RecordingGamepad
     g = RecordingGamepad()
@@ -1677,6 +1837,7 @@ def test_pipeline_gamepad_pause_centres_pad():
     import numpy as np
     g = RecordingGamepad()
     cfg = Config()
+    cfg.pad_pinch_buttons = True        # legacy pinch gate (see pinch_pad)
     obs = AirObservation(hands={"right": grip()}, world={"right": to3d(grip())})
     pipe = Pipeline("gamepad", FakeDetector(obs), Executor(RecordingBackend(), (100, 100), cfg,
                                                            gamepad=g), cfg)

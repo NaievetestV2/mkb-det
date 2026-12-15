@@ -25,6 +25,7 @@ class FrameResult:
     status: list[str] = field(default_factory=list)
     ink: list = field(default_factory=list)       # air mode: strokes in camera pixels
     info: str = ""                                # air mode: last result (may contain Thai)
+    wheel: object = None                          # air split mode: face-wheel state, if active
 
 
 MODES = ("hand", "face", "air", "game", "gamepad")
@@ -51,8 +52,10 @@ def make_controller(mode: str, cfg: Config, **air_options):
 
 class Pipeline:
     def __init__(self, mode: str, detector: Detector, executor: Executor, cfg: Config,
-                 control=None, startup_countdown: float = 0.0, gamepad_players: int = 1):
+                 control=None, startup_countdown: float = 0.0, gamepad_players: int = 1,
+                 stage_hook=None):
         self.mode, self.detector, self.executor, self.cfg = mode, detector, executor, cfg
+        self.stage_hook = stage_hook      # optional callable(stage): the app's stuck-watchdog
         self.control = control or make_controller(mode, cfg, players=gamepad_players)
         self.paused = False
         self.recorder = None                        # recording.Recorder (--record)
@@ -93,8 +96,16 @@ class Pipeline:
         elif isinstance(self.control, (GameControl, GamepadControl)):
             self.control.recalibrate()
 
+    def _stage(self, stage: str) -> None:
+        if self.stage_hook is not None:
+            try:
+                self.stage_hook(stage)
+            except Exception:           # a watchdog hook must never break processing
+                pass
+
     def process(self, frame, t: float) -> FrameResult:
         h, w = frame.shape[:2]
+        self._stage("detect")
         found = self.detector.detect(frame, t)
         if isinstance(self.control, (AirControl, GameControl, GamepadControl)):
             return self._process_air(found, (w, h), t)
@@ -102,11 +113,14 @@ class Pipeline:
         if self.paused:              # keep showing landmarks, but no gesture state builds up
             return FrameResult(points, [], self._status(None))
         seen = None if self._gated(t) else points   # countdown: no neutral is learnt yet
+        self._stage("control")
         cmds = self.control.update(seen, (w, h), t)
+        self._stage("execute")
         self.executor.execute_all(cmds, t)
         return FrameResult(points, cmds, self._status(points))
 
     def _process_air(self, obs: AirObservation | None, size, t: float) -> FrameResult:
+        self._stage("control")          # recorder + controller update
         c = self.control
         if self.recorder is not None:
             self.recorder.write(t, size, obs)
@@ -114,10 +128,13 @@ class Pipeline:
         if self.paused:
             return FrameResult(points, [], [f"mode: {self.mode}"], [], getattr(c, "message", ""))
         seen = AirObservation() if self._gated(t) else obs   # countdown: no neutral yet
+        self._stage("control")
         cmds = c.update(seen, size, t)
+        self._stage("execute")
         self.executor.execute_all(cmds, t)
         if isinstance(c, AirControl):
-            return FrameResult(points, cmds, c.status(), [list(s) for s in c.strokes], c.message)
+            return FrameResult(points, cmds, c.status(), [list(s) for s in c.strokes], c.message,
+                               wheel=getattr(c, "wheel_state", None))
         return FrameResult(points, cmds, c.status())
 
     def _status(self, points) -> list[str]:

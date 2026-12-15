@@ -9,7 +9,7 @@ from .air_keymap import OTHER_HAND_DEFAULT, WRITING_HAND_DEFAULT, parse_keymap
 from .charsets import CHARSETS
 from .game_keymap import (GAME_LEFT_DEFAULT, GAME_RIGHT_DEFAULT, PAD_LEFT_DEFAULT,
                           PAD_RIGHT_DEFAULT, parse_fingers, parse_map, validate_game_action)
-from .keys import is_valid_key
+from .keys import MODIFIERS, is_valid_key
 
 
 @dataclass
@@ -42,6 +42,20 @@ class Config:
     thumb_out: float = 0.6       # thumb tip to middle-finger knuckle / palm width above this = thumb out
     min_ink: float = 0.03        # letters smaller than this share of the image height are ignored
     writing_hand: str = "right"  # "right" or "left"
+    # Split air mode (default): one hand is the mouse hand, the other writes.
+    # air_legacy=True restores the old mixed-hand air behaviour exactly (no
+    # split, no face wheel). In split mode the mouse hand defaults to the side
+    # opposite writing_hand; if both name the same side, writing_hand wins and
+    # the mouse hand falls back to the opposite side.
+    air_legacy: bool = False
+    air_mouse_hand: str = "left"  # split mode: "left" or "right" (mouse hand)
+    # Face wheel keys (split mode), selected left-to-right by head yaw. Never
+    # modifiers: ctrl/alt/shift/cmd are rejected in validate() - the face is
+    # too faulty to be trusted holding a modifier down (user's rule).
+    face_wheel_keys: list[str] = field(default_factory=lambda: [
+        "tab", "esc", "delete", "backspace", "f5", "home", "end"])
+    wheel_hold: float = 0.45          # seconds wink + open mouth must be held to arm the wheel
+    wheel_confirm_hold: float = 0.35  # seconds the swapped-eye wink must be held to tap a key
     swap_hands: bool = False     # set true if the camera image is already mirrored
     charset: str = "en"          # language written at start: en, th or num
     writing_poses: dict = field(default_factory=lambda: dict(WRITING_HAND_DEFAULT))
@@ -130,6 +144,11 @@ class Config:
     game_right_poses: dict = field(default_factory=lambda: dict(GAME_RIGHT_DEFAULT))
     pad_left_fingers: dict = field(default_factory=lambda: dict(PAD_LEFT_DEFAULT))
     pad_right_fingers: dict = field(default_factory=lambda: dict(PAD_RIGHT_DEFAULT))
+    pad_pinch_buttons: bool = False  # gamepad face buttons/D-pad: False = reach-press
+                                     # (thumb leaves the stick, lands still in a button
+                                     # quadrant, held while there); True = legacy pinch
+                                     # (thumb-to-extended-fingertip). Pinch measured ~0
+                                     # recall on guided takes (lab4) - kept for legacy.
     # NOTE: player count and Bluetooth output are LAUNCH options (--players /
     # --bluetooth in main.py), not config - asked for explicitly (play13+).
 
@@ -146,7 +165,8 @@ class Config:
             if getattr(self, name) <= 0:
                 raise ValueError(f"config '{name}' must be > 0, got {getattr(self, name)}")
         for name in ("hold_blink", "hold_toggle", "hold_drag", "beta", "pose_hold",
-                     "look_deadzone", "look_deadzone_y", "wink_hold", "stick_deadzone"):
+                     "look_deadzone", "look_deadzone_y", "wink_hold", "stick_deadzone",
+                     "wheel_hold", "wheel_confirm_hold"):
             if getattr(self, name) < 0:
                 raise ValueError(f"config '{name}' must be >= 0, got {getattr(self, name)}")
         if not 0 <= self.active_margin < 0.5:
@@ -157,6 +177,24 @@ class Config:
                 raise ValueError(f"config '{name}' must be an integer >= 1, got {value!r}")
         if self.writing_hand not in ("right", "left"):
             raise ValueError(f"config 'writing_hand' must be 'right' or 'left', got {self.writing_hand!r}")
+        if self.air_mouse_hand not in ("right", "left"):
+            raise ValueError(f"config 'air_mouse_hand' must be 'right' or 'left', got {self.air_mouse_hand!r}")
+        wheel_keys = self.face_wheel_keys
+        if (not isinstance(wheel_keys, (list, tuple)) or not wheel_keys
+                or not all(isinstance(k, str) for k in wheel_keys)):
+            raise ValueError(f"config 'face_wheel_keys' must be a non-empty list of key names, "
+                             f"got {wheel_keys!r}")
+        modifiers = [k for k in wheel_keys if k in MODIFIERS]
+        if modifiers:
+            raise ValueError(f"config 'face_wheel_keys': modifier(s) {modifiers} are not allowed on "
+                             f"the face wheel (ctrl/alt/shift/cmd stay on the hands - the face is "
+                             f"too faulty to hold them)")
+        unknown = [k for k in wheel_keys if not is_valid_key(k)]
+        if unknown:
+            raise ValueError(f"config 'face_wheel_keys': unknown key(s) {unknown}")
+        if len(set(wheel_keys)) != len(wheel_keys):
+            raise ValueError(f"config 'face_wheel_keys': duplicate key(s) in {list(wheel_keys)!r}")
+        self.face_wheel_keys = list(wheel_keys)
         if self.charset not in CHARSETS:
             raise ValueError(f"config 'charset' must be one of {sorted(CHARSETS)}, got {self.charset!r}")
         if self.look_deadzone >= self.look_range or self.look_deadzone_y >= self.look_range_y:
@@ -210,6 +248,11 @@ class Config:
                 if not isinstance(value, dict):
                     raise ValueError(f"config '{key}' must be an object, got {value!r}")
                 values[key] = {**known[key].default_factory(), **value}   # override defaults entry by entry
+                continue
+            if kind in (list, "list", "list[str]"):
+                if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                    raise ValueError(f"config '{key}' must be a list of strings, got {value!r}")
+                values[key] = list(value)
                 continue
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(f"config '{key}' must be a number, got {value!r}")

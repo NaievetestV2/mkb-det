@@ -4,6 +4,7 @@ Linux: tools/run_tests.sh starts Xvfb + the Openbox window manager (click-to-foc
 so the focus test means something. On Windows/macOS run pytest on a desktop session.
 """
 import os
+import threading
 import time
 
 import numpy as np
@@ -171,6 +172,10 @@ class FakeCamera:
     def __init__(self, n, fps=None):
         self.n, self.released, self.fps = n, False, fps
 
+    @property
+    def stalled(self):                    # exhausted fake device: no frame will ever come
+        return self.n <= 0
+
     def read(self):
         if self.n <= 0:
             return None
@@ -203,6 +208,238 @@ def test_app_runs_and_shuts_down_cleanly_when_camera_stops():
     assert cam.released and det.closed
     assert sum(c[0] == "move" for c in rec.calls) >= 13          # 2 debounce frames
     assert any("stopping" in m for m in logs)
+
+
+# --- non-blocking camera reader (Windows freeze fix) ----------------------------
+class FakeCap:
+    """cv2.VideoCapture stand-in: read() pops queued (ok, frame) pairs."""
+
+    def __init__(self, frames=()):
+        self.frames, self.released = list(frames), False
+        self._lock = threading.Lock()
+
+    def read(self):
+        with self._lock:
+            return (True, self.frames.pop(0)) if self.frames else (False, None)
+
+    def release(self):
+        self.released = True
+
+
+def _fake_camera(cap, **kw):
+    from gesturectl.camera import Camera
+    cam = object.__new__(Camera)
+    cam.cap = cap
+    cam._start_reader(**kw)
+    return cam
+
+
+def _next_frame(cam, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        frame = cam.read()
+        if frame is not None:
+            return frame
+        time.sleep(0.005)
+    raise AssertionError("reader thread delivered no frame")
+
+
+def test_camera_read_hands_out_each_new_frame_once():
+    cap = FakeCap(["a"])
+    cam = _fake_camera(cap)
+    try:
+        assert _next_frame(cam) == "a"
+        assert cam.read() is None              # nothing new since the last read()
+        cap.frames.append("b")
+        assert _next_frame(cam) == "b"
+        assert cam.read() is None
+    finally:
+        cam.release()
+    assert cap.released
+
+
+def test_camera_stalled_only_after_a_quiet_period():
+    cap = FakeCap()
+    cam = _fake_camera(cap, stall_after=0.05)
+    try:
+        assert not cam.stalled
+        time.sleep(0.09)
+        assert cam.stalled
+        cap.frames.append("x")
+        assert _next_frame(cam) == "x"
+        assert not cam.stalled
+    finally:
+        cam.release()
+
+
+class StuckCap:
+    """A wedged device: read() blocks until the test lets it go."""
+
+    def __init__(self):
+        self.released, self.entered, self.unblock = False, threading.Event(), threading.Event()
+
+    def read(self):
+        self.entered.set()
+        self.unblock.wait(10)                  # bounded so a failed test cannot hang forever
+        return (False, None)
+
+    def release(self):
+        self.released = True
+
+
+def test_camera_release_skips_release_when_reader_is_stuck(capsys):
+    cap = StuckCap()
+    cam = _fake_camera(cap)
+    assert cap.entered.wait(2)                 # reader thread is inside cap.read()
+    t0 = time.monotonic()
+    cam.release()
+    assert time.monotonic() - t0 < 2           # did not wait for the wedged read
+    assert not cap.released                    # cross-thread release skipped (Windows crash)
+    assert "stuck in cap.read()" in capsys.readouterr().err
+    cap.unblock.set()
+    cam._thread.join(timeout=2)
+    assert not cam._thread.is_alive()
+
+
+# --- App.step: stall counting, exception-proof loop, watchdog -------------------
+class StubCamera:
+    """App-level camera stub: queued frames out of read(), stalled set by the test."""
+
+    def __init__(self, frames=(), stalled=False):
+        self.frames, self.stalled, self.released = list(frames), stalled, False
+
+    def read(self):
+        return self.frames.pop(0) if self.frames else None
+
+    def release(self):
+        self.released = True
+
+
+def _step_app(cam, logs=None):
+    from gesturectl.app import App
+    app = App("hand", Config(camera_retries=3), RecordingBackend(), cam, FakeDetector(),
+              log=(logs.append if logs is not None else (lambda *_: None)))
+    scheduled = []
+    app.root.after = lambda ms, fn: scheduled.append(ms)
+    app._running = True
+    return app, scheduled
+
+
+def _destroy(app):
+    try:
+        app.root.destroy()
+    except Exception:
+        pass
+
+
+def test_step_with_no_new_frame_is_not_a_camera_failure():
+    app, scheduled = _step_app(StubCamera(stalled=False))
+    try:
+        for _ in range(5):
+            app.step()
+        assert app._failures == 0 and app._running
+        assert scheduled == [5] * 5            # poll again soon, no failure counted
+    finally:
+        _destroy(app)
+
+
+def test_step_counts_stalled_reads_toward_the_camera_fail_safe():
+    logs = []
+    app, scheduled = _step_app(StubCamera(stalled=True), logs=logs)
+    try:
+        app.step()
+        app.step()
+        assert app._failures == 2 and scheduled == [30, 30]
+        app.step()                             # 3rd stall: retries exhausted -> clean quit
+        assert not app._running
+        assert scheduled == [30, 30]           # quitting schedules nothing
+        assert any("stopping" in m for m in logs)
+    finally:
+        _destroy(app)
+
+
+def test_step_survives_a_raising_pipeline_and_keeps_scheduling(capsys):
+    frame = np.zeros((480, 640, 3), np.uint8)
+    app, scheduled = _step_app(StubCamera([frame] * 3))
+
+    def boom(_frame, _t):
+        raise RuntimeError("detector exploded")
+
+    app.pipeline.process = boom
+    try:
+        for _ in range(3):
+            app.step()                         # must not raise out of the Tk callback
+        assert scheduled == [100, 100, 100]    # exactly one reschedule per step
+        assert app.frames == 0
+        err = capsys.readouterr().err
+        assert "app step failed" in err and "detector exploded" in err
+    finally:
+        _destroy(app)
+
+
+def test_execute_all_drops_a_failing_command_and_continues(capsys):
+    from gesturectl.commands import Click
+    from gesturectl.output import Executor
+
+    class FlakyBackend(RecordingBackend):
+        def click(self, button):
+            if button == "left":
+                raise RuntimeError("backend boom")
+            super().click(button)
+
+    b = FlakyBackend()
+    Executor(b, (100, 100), Config()).execute_all([Click("left"), Click("right")], 0)
+    assert b.calls == [("click", "right")]     # second command still ran
+    assert "dropping command" in capsys.readouterr().err
+
+
+def test_pipeline_stage_hook_marks_detect_control_execute():
+    from gesturectl.output import Executor
+    from gesturectl.pipeline import Pipeline
+    stages = []
+    pipe = Pipeline("hand", FakeDetector(), Executor(RecordingBackend(), (100, 100), Config()),
+                    Config(), stage_hook=stages.append)
+    pipe.process(np.zeros((480, 640, 3), np.uint8), 0.0)
+    assert stages == ["detect", "control", "execute"]
+    pipe.shutdown()
+
+
+def test_watchdog_reports_a_stuck_stage_once_per_episode(capsys):
+    app, _ = _step_app(StubCamera())
+    try:
+        app._stage = "detect"
+        app._last_step_at = time.monotonic() - 1         # under the 3 s threshold
+        assert app._watchdog_check() is None
+        app._last_step_at = time.monotonic() - 10
+        assert app._watchdog_check() >= 10
+        assert "app stuck for 10" in capsys.readouterr().err
+        assert app._watchdog_check() is None             # same episode: no repeat
+        assert capsys.readouterr().err == ""
+        app._note_step_done()                            # recovered: a new episode reports again
+        app._stage = "execute"
+        app._last_step_at = time.monotonic() - 10
+        assert app._watchdog_check() >= 10
+        assert "stage: execute" in capsys.readouterr().err
+    finally:
+        _destroy(app)
+
+
+def test_watchdog_thread_prints_and_stops_cleanly(capsys):
+    app, _ = _step_app(StubCamera())
+    try:
+        app._start_watchdog()
+        app._stage = "camera"
+        app._last_step_at = time.monotonic() - 10
+        deadline = time.monotonic() + 2
+        err = ""
+        while time.monotonic() < deadline and "app stuck" not in err:
+            time.sleep(0.05)
+            err += capsys.readouterr().err
+        assert "app stuck for 10" in err and "stage: camera" in err
+    finally:
+        app._stop_watchdog()
+        _destroy(app)
+    assert app._watchdog_thread is None
 
 
 # --- air mode ------------------------------------------------------------------

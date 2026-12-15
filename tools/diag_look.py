@@ -91,9 +91,12 @@ def main() -> int:
 
     while True:
         frame = cam.read()
-        if frame is None:
-            print("camera gave no frame; stopping")
-            break
+        if frame is None:                       # camera reads on a thread now: None just
+            if cam.stalled:                     # means "no new frame yet" - only a stall stops us
+                print("camera stalled (no frame for >0.5s); stopping")
+                break
+            time.sleep(0.005)
+            continue
         t = time.monotonic() - start
         name, left, prompt = phase_at(t)
         if name != last_phase:

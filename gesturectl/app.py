@@ -10,8 +10,11 @@ and F9 = recalibrate also work while another window (the game) has focus.
 from __future__ import annotations
 
 import math
+import sys
+import threading
 import time
 import tkinter as tk
+import traceback
 
 from . import overlay
 from .camera import Camera
@@ -22,6 +25,9 @@ from .output import Backend, Executor
 from .pad_view import PadView
 from .pipeline import Pipeline
 from .virtual_keyboard import VirtualKeyboard
+
+WATCHDOG_AFTER_S = 3.0    # no completed step for this long -> the loop is stuck somewhere native
+WATCHDOG_POLL_S = 0.25
 
 RECAL_COUNTDOWN = 10.0    # seconds counted 10 -> 0 after F9/C before the new neutral is
                           # sampled: the user needs time to read the prompt, put their eyes
@@ -44,9 +50,15 @@ class App:
         self.keyboard = VirtualKeyboard(self.root, backend)
         executor = Executor(backend, screen, cfg, on_toggle_keyboard=self.keyboard.toggle,
                             gamepad=gamepad)
+        self._stage = "idle"               # current step stage, for the stuck watchdog
+        self._last_step_at = time.monotonic()
+        self._watchdog_reported = False
+        self._watchdog_stop = threading.Event()
+        self._watchdog_thread = None
         self.pipeline = Pipeline(mode, detector, executor, cfg, control=control,
                                  startup_countdown=startup_countdown,
-                                 gamepad_players=gamepad_players)
+                                 gamepad_players=gamepad_players,
+                                 stage_hook=self._set_stage)
         self.preview = preview
         self.label = tk.Label(self.root, bg="black")
         if preview:
@@ -133,22 +145,82 @@ class App:
             return f"calibrating in {math.ceil(left)}s - look at your game and hold still"
         return ""
 
+    def _set_stage(self, stage: str) -> None:
+        self._stage = stage
+
+    def _note_step_done(self) -> None:
+        self._last_step_at = time.monotonic()
+        self._watchdog_reported = False
+
+    def _watchdog_check(self, now: float | None = None) -> float | None:
+        """Report a stuck loop once per episode; returns the stuck seconds or None."""
+        now = time.monotonic() if now is None else now
+        stuck = now - self._last_step_at
+        if stuck > WATCHDOG_AFTER_S and not self._watchdog_reported:
+            self._watchdog_reported = True
+            print(f"app stuck for {stuck:.1f}s in stage: {self._stage}",
+                  file=sys.stderr, flush=True)
+            return stuck
+        return None
+
+    def _watchdog_loop(self) -> None:
+        while not self._watchdog_stop.is_set():
+            try:
+                self._watchdog_check()
+            except Exception:       # the watchdog itself must never throw
+                pass
+            self._watchdog_stop.wait(WATCHDOG_POLL_S)
+
+    def _start_watchdog(self) -> None:
+        if self._watchdog_thread is not None:
+            return
+        self._last_step_at = time.monotonic()
+        self._watchdog_stop.clear()
+        self._watchdog_thread = threading.Thread(target=self._watchdog_loop,
+                                                 name="gesturectl-watchdog", daemon=True)
+        self._watchdog_thread.start()
+
+    def _stop_watchdog(self) -> None:
+        self._watchdog_stop.set()
+        if self._watchdog_thread is not None:
+            self._watchdog_thread.join(timeout=1)
+            self._watchdog_thread = None
+
     def step(self) -> None:
+        """One frame, exception-proof: an exception escaping step() kills the
+        Tk after() chain and the preview freezes silently (the Windows 11
+        freeze) - so log it and reschedule. Exactly one reschedule per step
+        on every path except a clean quit."""
         if not self._running:
             return
+        try:
+            delay = self._step_body()
+        except Exception:
+            print("warning: app step failed; the loop continues", file=sys.stderr)
+            traceback.print_exc()
+            delay = 100             # slower: a persistently failing step must not spin
+        self._note_step_done()
+        if delay is not None and self._running:
+            self.root.after(delay, self.step)
+
+    def _step_body(self) -> int | None:
+        """Returns the ms delay before the next step, or None when quitting."""
+        self._stage = "camera"
         self.handle_hotkeys()
         frame = self.camera.read()
         if frame is None:
+            if not getattr(self.camera, "stalled", False):
+                return 5            # reader thread has no new frame yet: not a failure
             self._failures += 1
             if self._failures >= self.cfg.camera_retries:
                 self.log(f"camera returned no image {self._failures} times in a row - stopping")
-                return self.quit()
-            self.root.after(30, self.step)
-            return
+                self.quit()
+                return None
+            return 30
         self._failures = 0
         t = time.monotonic() - self._t0
         line = self._countdown_line(t)           # countdown tick: fires pipeline.recalibrate at 0
-        result = self.pipeline.process(frame, t)
+        result = self.pipeline.process(frame, t)   # stage_hook marks detect/control/execute
         if self.pad_view is not None:
             ctrl = getattr(self.pipeline, "control", None)
             for cmd in result.commands:
@@ -169,14 +241,16 @@ class App:
             if now - self._focus_warned_at > 10.0:
                 self._focus_warned_at = now
                 self.log("walking keys held but THIS window has focus - click the game window!")
+        self._stage = "render"
         if self.preview:
             status = ([line] if line else []) + result.status
             view = overlay.draw(frame, result.points, status, self.pipeline.paused,
-                                ink=result.ink)
+                                ink=result.ink, wheel=result.wheel)
             self._show(view)
         if self.info is not None and self.info.cget("text") != result.info:
             self.info.configure(text=result.info)
-        self.root.after(1, self.step)
+        self._stage = "idle"
+        return 1
 
     def _show(self, view_bgr) -> None:
         import cv2
@@ -187,12 +261,14 @@ class App:
 
     def run(self) -> int:
         self._running = True
+        self._start_watchdog()
         self.root.after(0, self.step)
         try:
             self.root.mainloop()
         except KeyboardInterrupt:
             pass
         finally:
+            self._stop_watchdog()
             if self.hotkeys:
                 self.hotkeys.stop()
             self.pipeline.shutdown()   # release a held mouse button no matter how we exit
