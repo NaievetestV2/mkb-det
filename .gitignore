@@ -6,3 +6,6 @@ __pycache__/
 models/*.task
 tests/assets/
 user_templates.json
+build/
+dist/
+mkb-det.log

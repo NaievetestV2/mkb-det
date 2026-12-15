@@ -228,4 +228,36 @@ def main(argv=None, _cfg: Config | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:
+        # A windowed build (.exe/AppImage GUI launch) has NO console: an uncaught
+        # crash is invisible ("the exe does nothing"). Leave the traceback in
+        # mkb-det.log next to the program and, for frozen builds, pop a dialog
+        # pointing at it. In a terminal the traceback still prints as before.
+        import traceback
+
+        frozen = bool(getattr(sys, "frozen", False))
+        bases = [os.path.dirname(sys.executable), os.getcwd()] if frozen else [os.getcwd()]
+        log = os.path.join(bases[0], "mkb-det.log")
+        for base in bases:      # exe dir may be read-only (AppImage mount)
+            log = os.path.join(base, "mkb-det.log")
+            try:
+                with open(log, "a", encoding="utf-8") as fh:
+                    traceback.print_exc(file=fh)
+                break
+            except OSError:
+                continue
+        if frozen:
+            try:
+                import tkinter as tk
+                from tkinter import messagebox
+
+                root = tk.Tk()
+                root.withdraw()
+                messagebox.showerror("mkb-det crashed",
+                                     f"See the error log:\n{log}")
+                root.destroy()
+            except Exception:
+                pass
+        raise
