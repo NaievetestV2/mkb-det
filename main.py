@@ -7,6 +7,8 @@
     python main.py game            # Minecraft-like games: face = look, left hand = walk, right = act
     python main.py gamepad         # backup: virtual Xbox 360 pad (needs: pip install vgamepad)
     python main.py hand --dry-run  # print commands instead of moving the mouse
+    python main.py --gui           # settings window (mode + every option); also the
+                                   # no-argument start of a windowed .exe/.AppImage build
     python main.py --help
 
 Exit codes: 0 ok, 1 runtime error, 2 model/config/gamepad problem, 3 camera problem.
@@ -22,13 +24,18 @@ from gesturectl import __version__
 from gesturectl import platform_support as plat
 from gesturectl.config import Config
 
-ROOT = Path(__file__).resolve().parent
+ROOT = plat.resource_dir()   # repo root from source; the bundle dir (_MEIPASS) when frozen
 
 
-def parse_args(argv=None) -> argparse.Namespace:
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Control the computer with hand or face gestures.")
-    p.add_argument("mode", nargs="?", default="hand",
+    # mode stays None when omitted: main() turns that into the settings
+    # window (no-tty / frozen / --gui) or the historic "hand" default (tty).
+    p.add_argument("mode", nargs="?", default=None,
                    choices=("hand", "face", "air", "game", "gamepad"))
+    p.add_argument("--gui", action="store_true",
+                   help="open the settings window (mode + every option in one place) "
+                        "instead of launching directly")
     p.add_argument("--camera", type=int, default=0, help="webcam index (default 0)")
     p.add_argument("--width", type=int, help="camera width (default 640; 1280 in air/game/gamepad)")
     p.add_argument("--height", type=int, help="camera height (default 480; 720 in air/game/gamepad)")
@@ -64,17 +71,55 @@ def parse_args(argv=None) -> argparse.Namespace:
     air.add_argument("--user-templates", type=Path, default=ROOT / "user_templates.json",
                      metavar="FILE", help="your taught characters (default: %(default)s)")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    return p.parse_args(argv)
+    return p
 
 
-def main(argv=None) -> int:
+def parse_args(argv=None) -> argparse.Namespace:
+    return build_parser().parse_args(argv)
+
+
+def _stdin_isatty() -> bool:
+    try:
+        return bool(sys.stdin and sys.stdin.isatty())
+    except Exception:                           # a windowed exe may have no stdin at all
+        return False
+
+
+def _launcher_seeds(args) -> dict:
+    """argparse values worth pre-filling in the settings window."""
+    seeds = {}
+    for dest in ("camera", "width", "height", "backend", "dry_run", "no_preview",
+                 "lang", "writing_hand", "teach", "teach_set", "record",
+                 "remote_detect", "remote_token", "players", "bluetooth"):
+        value = getattr(args, dest)
+        if value is not None:
+            seeds[dest] = value
+    return seeds
+
+
+def main(argv=None, _cfg: Config | None = None) -> int:
     args = parse_args(argv)
     if args.write_config:
         Config().save(args.write_config)
         print(f"wrote {args.write_config}")
         return 0
+    # No mode given: a windowed/frozen build (no console, no tty) and an
+    # explicit --gui open the settings window; an interactive terminal keeps
+    # the historic behaviour (mode defaults to "hand").
+    if args.gui or (args.mode is None
+                    and (getattr(sys, "frozen", False) or not _stdin_isatty())):
+        plat.enable_dpi_awareness()             # before any Tk window (Windows only)
+        from gesturectl.launcher import run_launcher
+        return run_launcher(mode=args.mode or "hand", config_path=args.config,
+                            flag_values=_launcher_seeds(args),
+                            starter=lambda a, cfg: main(a, _cfg=cfg))
+    if args.mode is None:
+        args.mode = "hand"
     try:
-        cfg = Config.load(args.config) if args.config else Config()
+        # _cfg comes from the settings window, which already validated it and
+        # holds values the user may not have saved to the config file yet.
+        cfg = _cfg if _cfg is not None else (
+            Config.load(args.config) if args.config else Config())
         if args.lang:
             cfg.charset = args.lang
         if args.writing_hand:

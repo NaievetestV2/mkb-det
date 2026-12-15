@@ -57,6 +57,7 @@ class Config:
     wheel_hold: float = 0.45          # seconds wink + open mouth must be held to arm the wheel
     wheel_confirm_hold: float = 0.35  # seconds the swapped-eye wink must be held to tap a key
     swap_hands: bool = False     # set true if the camera image is already mirrored
+    preview_always_on_top: bool = False  # keep the camera preview window above other windows
     charset: str = "en"          # language written at start: en, th or num
     writing_poses: dict = field(default_factory=lambda: dict(WRITING_HAND_DEFAULT))
     other_poses: dict = field(default_factory=lambda: dict(OTHER_HAND_DEFAULT))

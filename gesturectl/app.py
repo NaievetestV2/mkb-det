@@ -46,6 +46,11 @@ class App:
                         + (", C recalibrate" if mode != "hand" else "")
                         + (", F8/F9 anywhere)" if global_hotkeys else ")"))
         self.root.configure(bg="black")
+        if preview:
+            try:
+                self.root.attributes("-topmost", bool(cfg.preview_always_on_top))
+            except tk.TclError:
+                pass    # some window managers reject -topmost; preview still works
         screen = (self.root.winfo_screenwidth(), self.root.winfo_screenheight())
         self.keyboard = VirtualKeyboard(self.root, backend)
         executor = Executor(backend, screen, cfg, on_toggle_keyboard=self.keyboard.toggle,

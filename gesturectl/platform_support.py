@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MACOS = sys.platform == "darwin"
@@ -27,6 +28,29 @@ _THAI_FONTS = {
 
 def os_key() -> str:
     return "win" if IS_WINDOWS else "mac" if IS_MACOS else "linux"
+
+
+def resource_dir() -> Path:
+    """Root folder holding bundled resources (models/, user_templates.json).
+
+    From source this is the repository root (the folder containing
+    ``gesturectl/``), exactly where ``main.ROOT`` used to point. Inside a
+    PyInstaller build, files land under ``sys._MEIPASS`` regardless of the
+    working directory the exe was launched from, so frozen builds resolve
+    their bundled ``models/`` from there instead of looking next to the
+    (vanishing) temporary extraction or in the caller's cwd.
+    """
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return Path(meipass)
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def resource_path(*parts: str) -> Path:
+    """``resource_dir()`` joined with ``parts`` (see :func:`resource_dir`)."""
+    return resource_dir().joinpath(*parts)
 
 
 def enable_dpi_awareness() -> bool:

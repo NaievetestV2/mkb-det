@@ -935,6 +935,20 @@ that loop first, because guessing the press mapping again is exactly what has fa
   wheel arms/is active, HeadMouse output (wink-click, mouth keyboard toggle) is
   suppressed. Unmeasured on a real face: EAR baselines/mouth threshold/hold times are
   synthetic-tuned only.
+- **Frozen/GUI launch:** `python main.py --gui` (or a no-arg windowed PyInstaller
+  build, or no mode without a tty) opens `gesturectl/launcher.py` - flag/config
+  widgets generated from `flag_specs()` + `dataclasses.fields(Config)` (every CLI
+  flag and every config field editable, Save writes config JSON, Launch validates
+  via `Config.from_dict` and runs in-process); `tests/test_launcher.py` has a drift
+  guard against argparse. `platform_support.resource_dir()` is the frozen-aware
+  root (models/user_templates; recognizer templates are `__file__`-relative and
+  bundled at the same layout). Packaging: `packaging/mkb-det.spec` (PyInstaller
+  onedir, console=False, models+data bundled) + `tools/build_exe.bat/.sh` +
+  `tools/build_appimage.sh` (appimagetool if present). PyInstaller is build-time-only
+  - never in requirements.txt. `preview_always_on_top` config keeps the preview
+  window topmost. Linux smoke build verified; the Windows .exe itself is unbuilt
+  here (build on Windows with the .bat) - spec correctness inferred from the Linux
+  build, Windows specifics unverified.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

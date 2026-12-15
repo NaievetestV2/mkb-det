@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=mkb-det
+GenericName=Gesture Control
+Comment=Control mouse, keyboard and a gamepad with hand and face gestures (webcam)
+Exec=mkb-det
+Icon=mkb-det
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=gesture;webcam;accessibility;mouse;keyboard;gamepad;
