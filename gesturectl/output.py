@@ -53,6 +53,7 @@ class PynputBackend:
                          "middle": mouse.Button.middle}
         self._keys = {name: getattr(keyboard.Key, name) for name in KEY_NAMES
                       if hasattr(keyboard.Key, name)}
+        self._vks: dict[int, object] = {}   # win32 VK-code cache (see _key)
         self._x11 = None
         if sys.platform.startswith("linux"):
             try:   # pynput garbles Thai on X11 (see x11_typer.py); use our XTest typer for non-ASCII
@@ -129,6 +130,18 @@ class PynputBackend:
         if key in self._keys:
             return self._keys[key]
         if len(key) == 1:
+            if sys.platform.startswith("win") and key.isascii() and key.isalnum():
+                # Windows: press by VIRTUAL-KEY code, not by character. pynput's
+                # char path resolves via VkKeyScan(char); on a Thai layout there
+                # is no key producing Latin 'w', so it falls back to a UNICODE
+                # SendInput event - WM_CHAR only, never WM_KEYDOWN - and GLFW
+                # games see nothing ("status says HELD but nothing inputs",
+                # Windows 11 live). VK_W etc. are layout-independent.
+                from pynput.keyboard import KeyCode
+                vk = ord(key.upper())
+                if vk not in self._vks:
+                    self._vks[vk] = KeyCode.from_vk(vk)
+                return self._vks[vk]
             return key                   # pynput presses the key that produces this character
         raise ValueError(f"key not available on this system: {key!r}")
 

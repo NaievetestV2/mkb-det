@@ -100,6 +100,29 @@ def test_pynput_moves_real_cursor(root, pynput_backend):
     assert Controller().position == (123, 77)
 
 
+def test_windows_letter_keys_press_by_vk_not_character(monkeypatch):
+    """Regression (Windows 11 live): status said HELD, game got nothing. pynput's
+    char path uses VkKeyScan('w') - no key produces Latin 'w' on a Thai layout, so
+    it falls back to a UNICODE event (WM_CHAR only, no WM_KEYDOWN for GLFW).
+    On win32, single letters/digits must press by virtual-key code instead."""
+    import sys
+
+    from pynput.keyboard import KeyCode   # pre-import: pynput picks its backend by
+                                          # sys.platform AT IMPORT, so patching the
+                                          # platform first would break the import itself
+    from gesturectl import output as gout
+    backend = gout.PynputBackend.__new__(gout.PynputBackend)   # no Controllers needed
+    backend._keys, backend._vks = {}, {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    w = backend._key("w")
+    assert isinstance(w, KeyCode)
+    assert w.vk == ord("W") and w.char is None        # VK code, no char resolution
+    assert backend._key("W") is w                     # cached, case-insensitive
+    assert backend._key("5").vk == ord("5")
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert backend._key("w") == "w"                   # non-Windows keeps the char path
+
+
 THAI_CASES = ["สวัสดี", "วั", "ำ", "กั", "ภาษาไทย", "ก่ำ", "๑๒๓ฎฑ", "hello World!", "เกษมณี ฿100"]
 
 

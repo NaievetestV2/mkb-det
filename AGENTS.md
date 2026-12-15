@@ -891,7 +891,14 @@ that loop first, because guessing the press mapping again is exactly what has fa
   calls on the gesture path (single SendInput each; VkKeyScan/MapVirtualKey only) -
   if it still freezes live, the watchdog stage names the culprit. `Executor.execute_all`
   also wraps each command in try/except now. `tools/diag_look.py` updated to the
-  non-blocking read.
+  non-blocking read. Follow-up same day: "keys HELD but nothing inputs" on Windows
+  11 was NOT focus (play13's trap) but layout: pynput's char press resolves via
+  `VkKeyScan('w')`, which finds no Latin-'w' key on a Thai layout and falls back to
+  a UNICODE SendInput event (WM_CHAR only - GLFW never sees a keydown). Fix:
+  `PynputBackend._key` presses single ASCII letters/digits by VIRTUAL-KEY code
+  (`KeyCode.from_vk`) on win32 - layout-independent. The game-mode focus warning
+  also draws into the preview status now (console log is invisible in windowed
+  launches).
 - **Reach-press buttons are the default (pinch legacy):** face/D-pad buttons press by
   leaving the cap, landing *still* in a cluster quadrant (right (+0.06,−0.20)/left
   (−0.06,−0.20) hs, dominant axis → Y/B/A/X or D-pad), held while the thumb stays at

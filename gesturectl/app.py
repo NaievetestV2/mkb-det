@@ -237,11 +237,15 @@ class App:
                         calib = lh.rest is None or rh.rest is None
                     self.pad_view.set_state(cmd.player, cmd.state, calibrating=calib)
         self.frames += 1
-        if (self.pipeline.mode == "game" and getattr(self.pipeline.control, "keys", None)
-                and self.root.focus_get() is not None):
-            # Walk keys go to the FOCUSED window (XTest): with this preview focused they
-            # iterate in our own window and the game never moves, while the status line
-            # happily shows HELD (play13). Warn instead of letting it look broken.
+        focus_warn = (self.pipeline.mode == "game"
+                      and getattr(self.pipeline.control, "keys", None)
+                      and self.root.focus_get() is not None)
+        if focus_warn:
+            # Walk keys go to the FOCUSED window (XTest/SendInput): with this preview
+            # focused they iterate in our own window and the game never moves, while
+            # the status line happily shows HELD (play13; repeated Windows 11).
+            # Warn in the window itself too - the log line is invisible in
+            # windowed/GUI launches with no console.
             now = time.monotonic()
             if now - self._focus_warned_at > 10.0:
                 self._focus_warned_at = now
@@ -249,6 +253,8 @@ class App:
         self._stage = "render"
         if self.preview:
             status = ([line] if line else []) + result.status
+            if focus_warn:
+                status.append("keys held but THIS window has focus - click the game window!")
             view = overlay.draw(frame, result.points, status, self.pipeline.paused,
                                 ink=result.ink, wheel=result.wheel)
             self._show(view)
