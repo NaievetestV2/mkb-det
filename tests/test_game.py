@@ -779,6 +779,43 @@ def test_finish_stops_the_view_turning():
 
 
 # --- continuous look output (MotionPump) ---------------------------------------------------
+def test_windows_look_delivery_is_a_relative_sendinput_event():
+    """pynput's move() is GetCursorPos+SetCursorPos on EVERY platform - an
+    absolute warp that pointer-locked games never see as raw motion ("game mode
+    doesnt rotate on windows 11", live). The Windows mover must post a real
+    MOUSEEVENTF_MOVE relative event instead."""
+    import ctypes
+    from gesturectl import output as gout
+    m = gout.Win32RelativeMover.__new__(gout.Win32RelativeMover)   # no windll off-Windows
+    sent = []
+
+    def fake_send(n, ptr, size):
+        inp = ctypes.cast(ptr, ctypes.POINTER(gout._Input)).contents
+        sent.append((inp.type, inp.u.mi.dx, inp.u.mi.dy, inp.u.mi.dwFlags))
+        return 1
+
+    m._send, m._warned = fake_send, False
+    m(7, -3)
+    m(0, 0)                                   # nothing to inject
+    assert sent == [(gout.INPUT_MOUSE, 7, -3, gout.MOUSEEVENTF_MOVE)]
+    # layout matches Windows: INPUT is 40 bytes on x64, 28 on 32-bit
+    assert ctypes.sizeof(gout._Input) in (28, 40)
+    assert ctypes.sizeof(gout._MouseInput) in (24, 32)
+
+
+def test_windows_platform_selects_the_sendinput_mover(monkeypatch):
+    from gesturectl import output as gout
+
+    class FakeWin:
+        def __call__(self, dx, dy):
+            pass
+
+    monkeypatch.setattr(gout, "Win32RelativeMover", FakeWin)
+    monkeypatch.setattr(gout.sys, "platform", "win32")
+    mover = gout.PynputBackend.relative_mover(None)     # platform branch only
+    assert isinstance(mover, FakeWin)
+
+
 class Clock:
     def __init__(self):
         self.t = 0.0

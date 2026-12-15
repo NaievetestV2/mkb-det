@@ -441,8 +441,9 @@ Replay of the session recording (`live_play14.jsonl`, 100% face presence):
   focused window without stealing focus (x11-override-redirect) — inventory clicking,
   creative-menu search typing and chat all work head-only. Must keep working on
   Windows and in browser clones (EaglercraftX/mcraft.fun): uinput is Linux-only and
-  the pynput fallback there is honest (SendInput relative on Windows, Quartz on
-  macOS); menus unlock the pointer in browsers too, and browser Esc rides
+  Windows now has its own relative mover (`Win32RelativeMover`, SendInput) - the old
+  claim that "the pynput fallback is honest on Windows" was WRONG, see the Windows
+  rotation finding below; menus unlock the pointer in browsers too, and browser Esc rides
   pointer-lock exit. Tests: `test_hard_nod_past_the_comfort_range_keeps_gaining_pitch_travel`,
   `test_gui_cursor_mode_steers_the_pointer_and_suppresses_walking`,
   `test_gui_keyboard_pose_and_easy_esc_pose`.
@@ -861,6 +862,20 @@ that loop first, because guessing the press mapping again is exactly what has fa
   Note: some losses are optical - the last-present hand box reaches y 785 of 720 (below
   the frame), so bottom-corner pushes slide out of camera view; advise keeping hands
   higher / tilting the camera down if it persists.
+- **Windows 11: "game mode doesnt rotate" (live): pynput's move() is an absolute warp
+  on EVERY platform.** `_base.py` implements `move(dx, dy)` as `position = position +
+  delta` and Windows `_position_set` is `GetCursorPos` + `SetCursorPos`: under GLFW
+  pointer lock the game reads WM_INPUT raw motion only and SetCursorPos raises none, so
+  the view never turns (same bug class as pynput's X11 warp, fixed there with uinput in
+  play14; the earlier AGENTS claim that the Windows pynput fallback was honest
+  SendInput-relative was wrong - pynput only uses SendInput for buttons). Fix:
+  `Win32RelativeMover` in `output.py` posts SendInput with `MOUSEEVENTF_MOVE` (genuine
+  relative motion, raw-input consumers see it); `relative_mover()` selects it on win32
+  and warns once if UIPI blocks it (target window running elevated). GUI cursor mode
+  keeps working (relative moves move the unlocked cursor normally). macOS still falls
+  back to pynput's absolute CGEvent warp - untested there, expect the same problem
+  under pointer lock. Tests: `test_windows_look_delivery_is_a_relative_sendinput_event`,
+  `test_windows_platform_selects_the_sendinput_mover`.
 
 ### Multi-person gamepad + Bluetooth HID pads (user-requested)
 

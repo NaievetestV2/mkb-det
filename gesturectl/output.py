@@ -5,6 +5,7 @@ program run with --dry-run, without touching the real cursor.
 """
 from __future__ import annotations
 
+import ctypes
 import math
 import sys
 import threading
@@ -37,7 +38,12 @@ class Backend(Protocol):
 
 
 class PynputBackend:
-    """Real input via pynput: SendInput (Windows), Quartz (macOS), Xlib/XTest (Linux)."""
+    """Real input via pynput: SendInput (Windows, buttons), Quartz (macOS),
+    Xlib/XTest (Linux).
+
+    NOTE for mouse motion: pynput's ``move()`` is an absolute warp on every
+    platform, not a relative event - see Win32RelativeMover/UInputRelativeMover.
+    """
 
     def __init__(self) -> None:
         from pynput import keyboard, mouse   # lazy: importing pynput needs a display on Linux
@@ -62,10 +68,13 @@ class PynputBackend:
         """move_rel for the MotionPump thread (its own mover: on X11 a pynput
         controller must not be shared between threads).
 
-        On Linux this is a uinput relative-mouse device when available - see
-        UInputRelativeMover for why pynput's X11 move() must not drive
-        pointer-locked games. Falls back to pynput elsewhere (or without
-        evdev / uinput permission), with a warning because the gain differs.
+        pynput's move() is an absolute warp on EVERY platform (position +
+        delta, then SetCursorPos/CGEvent/warp), which pointer-locked games do
+        not see, so the game look path uses a real relative-motion device
+        instead: uinput on Linux (UInputRelativeMover), SendInput
+        MOUSEEVENTF_MOVE on Windows (Win32RelativeMover). Falls back to pynput
+        elsewhere or when the platform device is unavailable, with a warning
+        because the view will not turn under pointer lock.
         """
         if sys.platform.startswith("linux"):
             try:
@@ -73,6 +82,12 @@ class PynputBackend:
             except Exception as exc:
                 print(f"warning: uinput look delivery unavailable ({exc}); "
                       "falling back to pynput (turn gain differs under pointer lock)")
+        if sys.platform.startswith("win"):
+            try:
+                return Win32RelativeMover()
+            except Exception as exc:
+                print(f"warning: SendInput look delivery unavailable ({exc}); "
+                      "falling back to pynput (the view will NOT turn under pointer lock)")
         from pynput import mouse
         m = mouse.Controller()
         return m.move
@@ -90,7 +105,12 @@ class PynputBackend:
         self._mouse.scroll(0, dy)
 
     def move_rel(self, dx: int, dy: int) -> None:
-        self._mouse.move(dx, dy)         # relative: SendInput MOUSEEVENTF_MOVE / CGEvent / XTest
+        # pynput move(): an ABSOLUTE warp (position + delta, then SetCursorPos
+        # / CGEvent / X11 warp). Fine for the unlocked cursor, invisible to
+        # pointer-locked games - the game look path goes through
+        # relative_mover() (uinput / SendInput) instead; MoveBy only reaches
+        # here from tests/tools.
+        self._mouse.move(dx, dy)
 
     def mouse_down(self, button: str) -> None:
         self._mouse.press(self._buttons[button])
@@ -156,6 +176,62 @@ class UInputRelativeMover:
 
     def close(self) -> None:
         self._ui.close()
+
+
+# Windows SendInput layout for a relative mouse move. pynput's Controller.move()
+# is an absolute warp on EVERY platform (pynput/mouse/_base.py: position =
+# position + delta, then _position_set - on Windows GetCursorPos + SetCursorPos):
+# under GLFW pointer lock the game reads WM_INPUT raw motion only and
+# SetCursorPos raises none, so the view never turns ("game mode doesnt rotate
+# on windows 11", live 2026-12-15). This is the Windows half of the same bug
+# uinput fixes on X11 (UInputRelativeMover). Explicit 32-bit fields keep the
+# struct layout correct on any host (tests build it on Linux); only `windll`
+# is Windows-only.
+INPUT_MOUSE = 0
+MOUSEEVENTF_MOVE = 0x0001
+
+
+class _MouseInput(ctypes.Structure):
+    _fields_ = (("dx", ctypes.c_int32), ("dy", ctypes.c_int32),
+                ("mouseData", ctypes.c_uint32), ("dwFlags", ctypes.c_uint32),
+                ("time", ctypes.c_uint32), ("dwExtraInfo", ctypes.c_size_t))
+
+
+class _InputUnion(ctypes.Union):
+    _fields_ = (("mi", _MouseInput),)
+
+
+class _Input(ctypes.Structure):
+    _fields_ = (("type", ctypes.c_uint32), ("u", _InputUnion))
+
+
+class Win32RelativeMover:
+    """Relative mouse moves through SendInput(MOUSEEVENTF_MOVE) (Windows).
+
+    Injected relative motion goes through the input pipeline like a physical
+    mouse move, so raw-input consumers (GLFW pointer lock, Minecraft) see honest
+    1:1 deltas - unlike pynput's SetCursorPos warp, which they never see. GUI
+    cursor mode keeps working too: relative moves move the unlocked cursor
+    normally. If SendInput is blocked (the target window runs elevated -
+    UIPI), the first failure prints a warning instead of failing silently.
+    """
+
+    def __init__(self) -> None:
+        self._send = ctypes.windll.user32.SendInput
+        self._send.argtypes = (ctypes.c_uint32, ctypes.POINTER(_Input), ctypes.c_int32)
+        self._send.restype = ctypes.c_uint32
+        self._warned = False
+
+    def __call__(self, dx: int, dy: int) -> None:
+        if not (dx or dy):
+            return
+        inp = _Input(type=INPUT_MOUSE)
+        inp.u.mi.dx, inp.u.mi.dy = int(dx), int(dy)
+        inp.u.mi.dwFlags = MOUSEEVENTF_MOVE
+        if self._send(1, ctypes.byref(inp), ctypes.sizeof(_Input)) != 1 and not self._warned:
+            self._warned = True
+            print("warning: SendInput mouse move was blocked - is the game running as "
+                  "administrator? (UIPI blocks input injection into elevated windows)")
 
 
 class RecordingBackend:

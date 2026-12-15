@@ -359,6 +359,7 @@ python main.py hand --dry-run                            # นับคำสั
 | ยังทำงานไม่ดีบนเครื่องคุณ | บันทึกด้วย `--record s.jsonl` (เก็บแค่พิกัดจุด ไม่มีภาพ) แล้วส่งไฟล์ให้ผู้พัฒนา — เล่นซ้ำได้ด้วย `python tools/replay.py s.jsonl --mode game` |
 | `ModuleNotFoundError: No module named 'numpy'` | ยังไม่ได้เปิด venv: `source .venv/bin/activate` (Windows: `.venv\Scripts\activate`) |
 | ตำแหน่งเคอร์เซอร์เพี้ยน (Windows ตั้ง scale 125–150 %) | โปรแกรมเปิด DPI awareness ให้แล้ว ถ้ายังเพี้ยนให้แจ้งค่าการตั้ง scale |
+| โหมด game บน Windows 11 ไม่หมุนมุมมอง | โปรแกรมส่งสัญญาณเมาส์แบบ relative อัตโนมัติแล้ว (SendInput) — ถ้าขึ้นคำเตือน `SendInput mouse move was blocked` ให้รันเกมแบบไม่ใช้สิทธิ์ผู้ดูแลระบบ (Windows กันการฉีดอินพุตเข้าหน้าต่างที่รันในฐานะ admin) |
 | พิมพ์ไทยบน Linux แล้วตัวอักษรผิด | ใช้ตัวพิมพ์ X11 ในตัวโปรแกรมอยู่แล้ว ถ้าเห็นคำเตือน `X11 Unicode typer unavailable` ให้แจ้ง |
 | ปุ่มคีย์บอร์ดแสดงเป็นสี่เหลี่ยม | ติดตั้งฟอนต์ไทย (ดูหัวข้อ 1) |
 
