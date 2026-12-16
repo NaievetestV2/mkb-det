@@ -448,9 +448,36 @@ def test_left_handed_writer():
 
 
 def test_face_moves_the_mouse_in_air_mode():
-    d = toy().frame(face=synth.face(), n=19)              # calibrating straight ahead
+    d = make(Config(air_legacy=True)).frame(face=synth.face(), n=19)   # legacy: face cursor
     assert not any(isinstance(c, Move) for c in d.out)
     d.frame(face=synth.face(), n=3)
+    assert any(isinstance(c, Move) for c in d.out)
+
+
+def test_split_mouse_hand_drives_cursor_face_does_not():
+    """Split default (user spec): the mouse HAND moves the cursor; the face
+    only feeds the wheel, so face frames alone emit no Move at all."""
+    d = make(toy_cfg())
+    d.frame(face=synth.face(), n=25)                       # calibrated, then still ahead
+    assert not any(isinstance(c, Move) for c in d.out)
+    d.frame(left=synth.pose("open", offset=(-150, -100)), n=3)   # mouse hand appears
+    moves = [c for c in d.out if isinstance(c, Move)]
+    assert moves
+    first = moves[-1]
+    d.frame(left=synth.pose("open", offset=(50, -100)), n=3)     # hand moved image-right
+    right = [c for c in d.out if isinstance(c, Move)][-1]
+    assert right.x < first.x                                      # cursor follows mirrored
+    d.frame(left=synth.pose("open", offset=(50, 80)), n=3)       # hand moved down
+    down = [c for c in d.out if isinstance(c, Move)][-1]
+    assert down.y > right.y
+    n_moves = len([c for c in d.out if isinstance(c, Move)])
+    d.frame(right=synth.pose("index"), n=3)                       # writing hand only
+    assert len([c for c in d.out if isinstance(c, Move)]) == n_moves
+
+
+def test_split_face_cursor_restored_when_hand_cursor_disabled():
+    d = make(Config(air_hand_cursor=False))
+    d.frame(face=synth.face(), n=25)
     assert any(isinstance(c, Move) for c in d.out)
 
 

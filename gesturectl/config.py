@@ -49,6 +49,11 @@ class Config:
     # the mouse hand falls back to the opposite side.
     air_legacy: bool = False
     air_mouse_hand: str = "left"  # split mode: "left" or "right" (mouse hand)
+    air_hand_cursor: bool = True  # split mode: the mouse HAND drives the cursor
+                                  # (index knuckle, hand-mode mapping) and its
+                                  # pinch clicks; the face only runs the wheel.
+                                  # False = face (HeadMouse) steers the cursor
+                                  # in split mode, as before
     # Face wheel keys (split mode), selected left-to-right by head yaw. Never
     # modifiers: ctrl/alt/shift/cmd are rejected in validate() - the face is
     # too faulty to be trusted holding a modifier down (user's rule).

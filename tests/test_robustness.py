@@ -348,15 +348,18 @@ def test_air_pinch_clicks_left_with_writing_hand_and_right_with_other():
     for _ in range(15):
         out += c.update(AirObservation(None, {"right": p}, {"right": flat3d(p)}), synth.SIZE, t)
         t += DT
-    assert out == [MouseDown("left")]
+    # split mode: the mouse (left) hand also drives the cursor now, so the
+    # exact sequences are checked with Move commands filtered out
+    clicks = lambda cmds: [c for c in cmds if not isinstance(c, Move)]
+    assert clicks(out) == [MouseDown("left")]
     for _ in range(4):
         out += c.update(AirObservation(None, {"right": synth.pose("open")}), synth.SIZE, t)
         t += DT
-    assert out[-1] == MouseUp("left")
+    assert clicks(out)[-1] == MouseUp("left")
     for _ in range(15):
         out += c.update(AirObservation(None, {"left": p}, {"left": flat3d(p)}), synth.SIZE, t)
         t += DT
-    assert out[-1] == MouseDown("right")
+    assert clicks(out)[-1] == MouseDown("right")
     assert c.finish()[0] == MouseUp("right")
 
 

@@ -941,7 +941,10 @@ that loop first, because guessing the press mapping again is exactly what has fa
   validation - the face is too faulty to hold a modifier (user's rule). While the
   wheel arms/is active, HeadMouse output (wink-click, mouth keyboard toggle) is
   suppressed. Unmeasured on a real face: EAR baselines/mouth threshold/hold times are
-  synthetic-tuned only.
+  synthetic-tuned only. Follow-up (user spec clarified): in split mode the mouse
+  HAND drives the cursor (index knuckle, hand-mode mapping, `air_hand_cursor`
+  default True) - face outputs are dropped entirely and HeadMouse only feeds the
+  wheel yaw; `air_hand_cursor: false` restores face steering inside split mode.
 - **Frozen/GUI launch:** `python main.py --gui` (or a no-arg windowed PyInstaller
   build, or no mode without a tty) opens `gesturectl/launcher.py` - flag/config
   widgets generated from `flag_specs()` + `dataclasses.fields(Config)` (every CLI

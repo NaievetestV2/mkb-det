@@ -3,15 +3,17 @@
 Two layouts, chosen by `air_legacy`:
 
 * Split (default): one hand is the mouse hand (`air_mouse_hand`), the other
-  writes. The mouse hand keeps the pose-key map (held modifiers/editing keys,
-  language/digit/fix actions) and its pinch is the primary mouse button; the
-  writing hand only captures strokes (pen + punctuation poses - its key/mouse
-  actions are ignored). With exactly one hand visible, that hand's pinch
-  still clicks (right hand = left button, left hand = right button, as
-  before), so the mouse works one-handed. The face still steers the cursor
-  and winks still click (gesturectl.face_wheel.FaceWheel suppresses those
-  while it is arming/active), and wink + open mouth arms the face wheel of
-  shortcut keys - never Ctrl/Alt (see face_wheel.py and config validation).
+  writes. The mouse hand DRIVES THE CURSOR (index knuckle position, the
+  hand-mode mapping: mirrored x, active-margin rescale), keeps the pose-key
+  map (held modifiers/editing keys, language/digit/fix actions) and its pinch
+  is the primary mouse button; the writing hand only captures strokes (pen +
+  punctuation poses - its key/mouse actions are ignored). With exactly one
+  hand visible, that hand's pinch still clicks (right hand = left button,
+  left hand = right button, as before), so the mouse works one-handed. The
+  face does NOT steer or click in split mode - it only feeds the face wheel
+  (wink + open mouth arms it, yaw selects, swapped wink confirms; never
+  Ctrl/Alt - see face_wheel.py and config validation). `air_hand_cursor=False`
+  restores face steering (HeadMouse) inside split mode.
 * Legacy (`air_legacy=True`): the original mixed-hand behaviour, unchanged:
   writing hand = pen/punctuation/pinch-left, other hand = held keys/pinch-
   right, face = cursor/winks/mouth-toggles-keyboard. No wheel.
@@ -30,12 +32,12 @@ from typing import Sequence
 
 from .air_keymap import action_keys
 from .charsets import CHARSETS, LANGUAGES
-from .commands import Command, KeyDown, KeyUp, MouseDown, MouseUp, Tap, TypeText
+from .commands import Command, KeyDown, KeyUp, MouseDown, MouseUp, Move, Tap, TypeText
 from .config import Config
 from .detector import AirObservation
 from .face_wheel import FaceWheel
 from .filters import OneEuro
-from .geometry import INDEX_TIP, Point
+from .geometry import INDEX_MCP, INDEX_TIP, Point
 from .hand_pose import PoseTracker
 from .head import HeadMouse
 from .keys import MODIFIERS
@@ -295,14 +297,29 @@ class AirControl:
                            obs.world.get(self.writing_side))
         return out
 
+    def _hand_cursor(self, p: Sequence[Point], size: tuple[int, int]) -> Move:
+        """Mouse-hand cursor: index knuckle, hand mode's mapping (x mirrored
+        like looking in a mirror, active-margin rescale). The Executor
+        OneEuro-smooths absolute Moves, so raw positions go straight out."""
+        m = self.cfg.active_margin
+        x = 1 - p[INDEX_MCP][0] / size[0]
+        y = p[INDEX_MCP][1] / size[1]
+        return Move((x - m) / (1 - 2 * m), (y - m) / (1 - 2 * m))
+
     def _update_split(self, obs: AirObservation, size, t: float,
                       face_out: list[Command]) -> list[Command]:
-        """Split layout: mouse hand (poses + pinch), writing hand (strokes
-        only), face wheel on top of the cursor face. See module docstring."""
+        """Split layout: mouse hand (cursor + poses + pinch), writing hand
+        (strokes only), face = wheel only. See module docstring."""
         assert self.wheel is not None and self.mouse_pinch is not None and self.solo_pinch is not None
         yaw = None if self.face.head.calibrating else self.face.head.value[0]
         wheel_cmds = self.wheel.update(obs.face, t, yaw=yaw)
-        out = [] if self.wheel.suppress_face else list(face_out)
+        # Hand-cursor mode (default): the face's Move/wink-click/keyboard-toggle
+        # outputs are dropped entirely - HeadMouse still updates (above, in
+        # update()) purely so its calibrated yaw feeds the wheel.
+        if self.cfg.air_hand_cursor:
+            out = []
+        else:
+            out = [] if self.wheel.suppress_face else list(face_out)
         if wheel_cmds:
             self.last = None                     # the wheel key moved the text cursor
             self.message = f"wheel: {wheel_cmds[0].key}"  # a Tap
@@ -310,6 +327,8 @@ class AirControl:
 
         mouse_pts = obs.hands.get(self.mouse_side)
         mouse_pose = self.other_pose.update(mouse_pts, obs.world.get(self.mouse_side))
+        if self.cfg.air_hand_cursor and mouse_pts is not None:
+            out.append(self._hand_cursor(mouse_pts, size))
         cmds, events = self.other.update(mouse_pose, t)
         out += cmds
         if any(isinstance(c, KeyDown) and c.key not in MODIFIERS for c in cmds):
@@ -370,7 +389,8 @@ class AirControl:
                      f"{self.mouse_side} hand (mouse): {self.other_pose.pose or '-'}"
                      f" -> {self.other.action(self.other_pose.pose)}   "
                      f"{self.writing_side} hand (write): {self.writer_pose.pose or '-'}",
-                     f"face: {self.face.gesture}"]
+                     (f"cursor: {self.mouse_side} hand   face (wheel only): {self.face.gesture}"
+                      if self.cfg.air_hand_cursor else f"face: {self.face.gesture}")]
             if self.wheel is not None and self.wheel.state is not None:
                 lines.append(f"FACE WHEEL: {self.wheel.state.selected_key}"
                              f" - swap-eye wink confirms, squeeze both eyes cancels")
