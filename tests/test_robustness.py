@@ -339,7 +339,7 @@ def test_blink_is_not_a_click_and_cursor_freezes_while_winking():
 
 
 # --- air mode pinch clicks ---------------------------------------------------------------------
-def test_air_pinch_clicks_left_with_writing_hand_and_right_with_other():
+def test_air_pinch_clicks_by_hand_mouse_left_writing_solo_right():
     from gesturectl.air_control import AirControl
     from gesturectl.recognizer import Recognizer
     c = AirControl(Config(), Recognizer())
@@ -348,19 +348,20 @@ def test_air_pinch_clicks_left_with_writing_hand_and_right_with_other():
     for _ in range(15):
         out += c.update(AirObservation(None, {"right": p}, {"right": flat3d(p)}), synth.SIZE, t)
         t += DT
-    # split mode: the mouse (left) hand also drives the cursor now, so the
-    # exact sequences are checked with Move commands filtered out
+    # split pinch follows WHICH hand pinches (writing hand solo = right
+    # button; mouse hand = left); Move commands filtered out (the mouse
+    # hand drives the cursor in split mode now)
     clicks = lambda cmds: [c for c in cmds if not isinstance(c, Move)]
-    assert clicks(out) == [MouseDown("left")]
+    assert clicks(out) == [MouseDown("right")]
     for _ in range(4):
         out += c.update(AirObservation(None, {"right": synth.pose("open")}), synth.SIZE, t)
         t += DT
-    assert clicks(out)[-1] == MouseUp("left")
+    assert clicks(out)[-1] == MouseUp("right")
     for _ in range(15):
         out += c.update(AirObservation(None, {"left": p}, {"left": flat3d(p)}), synth.SIZE, t)
         t += DT
-    assert clicks(out)[-1] == MouseDown("right")
-    assert c.finish()[0] == MouseUp("right")
+    assert clicks(out)[-1] == MouseDown("left")
+    assert c.finish()[0] == MouseUp("left")
 
 
 # --- recording ------------------------------------------------------------------------------------

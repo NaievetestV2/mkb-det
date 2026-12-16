@@ -945,6 +945,12 @@ that loop first, because guessing the press mapping again is exactly what has fa
   HAND drives the cursor (index knuckle, hand-mode mapping, `air_hand_cursor`
   default True) - face outputs are dropped entirely and HeadMouse only feeds the
   wheel yaw; `air_hand_cursor: false` restores face steering inside split mode.
+  Scroll (split mouse hand): `index+middle` held + hand moves up/down emits
+  Scroll steps (`scroll_step` travel/notch, hand-mode gesture); the pose's key
+  action is suppressed in split only (legacy keeps Backspace). Pinch rule
+  simplified after user confusion: meaning follows WHICH hand pinches, not how
+  many are visible - mouse hand = left button always, writing hand solo = right
+  button (both hands up: writing pinch = nothing).
 - **Frozen/GUI launch:** `python main.py --gui` (or a no-arg windowed PyInstaller
   build, or no mode without a tty) opens `gesturectl/launcher.py` - flag/config
   widgets generated from `flag_specs()` + `dataclasses.fields(Config)` (every CLI

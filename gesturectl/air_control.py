@@ -6,10 +6,14 @@ Two layouts, chosen by `air_legacy`:
   writes. The mouse hand DRIVES THE CURSOR (index knuckle position, the
   hand-mode mapping: mirrored x, active-margin rescale), keeps the pose-key
   map (held modifiers/editing keys, language/digit/fix actions) and its pinch
-  is the primary mouse button; the writing hand only captures strokes (pen +
-  punctuation poses - its key/mouse actions are ignored). With exactly one
-  hand visible, that hand's pinch still clicks (right hand = left button,
-  left hand = right button, as before), so the mouse works one-handed. The
+  is the primary (left) mouse button; index+middle held + moving the hand
+  up/down scrolls (hand mode's gesture; the pose's mapped key is suppressed
+  in split mode - Backspace stays on the wheel). The writing hand only
+  captures strokes (pen + punctuation poses - its key/mouse actions are
+  ignored). Pinch meaning depends on WHICH hand, never on how many are
+  visible: mouse hand = left button always; writing hand pinch = right
+  button when it is the only hand shown (both hands up: it does nothing).
+  The
   face does NOT steer or click in split mode - it only feeds the face wheel
   (wink + open mouth arms it, yaw selects, swapped wink confirms; never
   Ctrl/Alt - see face_wheel.py and config validation). `air_hand_cursor=False`
@@ -32,7 +36,7 @@ from typing import Sequence
 
 from .air_keymap import action_keys
 from .charsets import CHARSETS, LANGUAGES
-from .commands import Command, KeyDown, KeyUp, MouseDown, MouseUp, Move, Tap, TypeText
+from .commands import Command, KeyDown, KeyUp, MouseDown, MouseUp, Move, Scroll, Tap, TypeText
 from .config import Config
 from .detector import AirObservation
 from .face_wheel import FaceWheel
@@ -111,6 +115,7 @@ class AirControl:
         self.wheel = None if cfg.air_legacy else FaceWheel(cfg)
         self.mouse_pinch: PoseKeys | None = None   # split: mouse-hand pinch (both hands up)
         self.solo_pinch: PoseKeys | None = None    # split: one-hand-visible pinch fallback
+        self._scroll_y: float | None = None        # split scroll: last knuckle-y baseline
         if cfg.air_legacy:
             self.writer = PoseKeys(cfg.writing_poses, cfg.pose_hold)
             self.other = PoseKeys(cfg.other_poses, cfg.pose_hold)
@@ -329,7 +334,23 @@ class AirControl:
         mouse_pose = self.other_pose.update(mouse_pts, obs.world.get(self.mouse_side))
         if self.cfg.air_hand_cursor and mouse_pts is not None:
             out.append(self._hand_cursor(mouse_pts, size))
-        cmds, events = self.other.update(mouse_pose, t)
+        if mouse_pose == "index+middle" and mouse_pts is not None:
+            # Scroll (split mouse hand only): hold index+middle, move the hand
+            # up/down - hand mode's gesture and travel (`scroll_step` of the
+            # frame height per notch). The pose's key action (default
+            # Backspace) is suppressed while scrolling; it stays available on
+            # the wheel and in legacy mode.
+            out += self.other.update(None, t)[0]
+            y = mouse_pts[INDEX_MCP][1] / size[1]
+            if self._scroll_y is None:
+                self._scroll_y = y
+            elif abs(y - self._scroll_y) > self.cfg.scroll_step:
+                out.append(Scroll(1 if y < self._scroll_y else -1))
+                self._scroll_y = y
+            cmds, events = [], []
+        else:
+            self._scroll_y = None
+            cmds, events = self.other.update(mouse_pose, t)
         out += cmds
         if any(isinstance(c, KeyDown) and c.key not in MODIFIERS for c in cmds):
             self.last = None
@@ -338,11 +359,11 @@ class AirControl:
         out += self._write(obs.hands.get(self.writing_side), size, t,
                            obs.world.get(self.writing_side))
 
-        # Pinch clicks: both hands up -> the mouse hand's pinch is the primary
-        # button. Exactly one hand visible -> that hand's pinch clicks by side
-        # (right hand = left button, left hand = right button), so the mouse
-        # keeps working one-handed. The inactive tracker is fed None so a
-        # held button releases the moment the situation changes.
+        # Pinch clicks: the meaning follows WHICH hand pinches, not how many
+        # are visible - mouse hand = left button (both hands up, or solo),
+        # writing hand = right button when alone (both hands up: nothing, it
+        # is busy being the pen). The inactive tracker is fed None so a held
+        # button releases the moment the situation changes.
         present = [s for s in (self.writing_side, self.mouse_side)
                    if obs.hands.get(s) is not None]
         if len(present) == 2:
@@ -351,7 +372,7 @@ class AirControl:
         elif len(present) == 1:
             side = present[0]
             out += self.mouse_pinch.update(None, t)[0]
-            self.solo_pinch.keymap = {"pinch": f"mouse:{'left' if side == 'right' else 'right'}"}
+            self.solo_pinch.keymap = {"pinch": f"mouse:{'left' if side == self.mouse_side else 'right'}"}
             solo_pose = mouse_pose if side == self.mouse_side else self.writer_pose.pose
             out += self.solo_pinch.update(solo_pose, t)[0]
         else:
@@ -361,7 +382,7 @@ class AirControl:
 
     def finish(self) -> list[Command]:
         """Release every held key and drop unfinished ink (pause / exit)."""
-        self.strokes, self.pen = [], False
+        self.strokes, self.pen, self._scroll_y = [], False, None
         out = self.other.release() + self.writer.release()
         if self.mouse_pinch is not None:
             out += self.mouse_pinch.release()

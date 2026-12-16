@@ -369,7 +369,7 @@ def test_ctrl_pose_plus_written_letter_is_a_shortcut():
 
 
 def test_other_hand_keys_and_release_when_hand_leaves():
-    d = toy()
+    d = make(toy_cfg(air_legacy=True))   # split mode: index+middle scrolls instead
     d.frame(right=synth.pose("open"), left=synth.pose("index+middle"), n=15)
     assert d.keys() == [KeyDown("backspace")]
     d.frame(right=synth.pose("open"), n=3)                       # left hand gone
@@ -479,6 +479,27 @@ def test_split_face_cursor_restored_when_hand_cursor_disabled():
     d = make(Config(air_hand_cursor=False))
     d.frame(face=synth.face(), n=25)
     assert any(isinstance(c, Move) for c in d.out)
+
+
+def test_split_mouse_hand_index_middle_scrolls():
+    """Split scroll: hold index+middle on the mouse hand, move up/down -
+    hand mode's gesture. The pose's key (default Backspace) is suppressed."""
+    from gesturectl.commands import Scroll
+    d = toy()
+    d.frame(right=synth.pose("open"), left=synth.pose("index+middle"), n=12)
+    assert not any(isinstance(c, Scroll) for c in d.out)
+    assert not any(isinstance(c, KeyDown) for c in d.out)      # no Backspace in split
+    d.frame(right=synth.pose("open"), left=synth.pose("index+middle", offset=(0, -60)), n=4)
+    scrolls = [c for c in d.out if isinstance(c, Scroll)]
+    assert scrolls and scrolls[-1].dy == 1                     # hand up = scroll up
+    d.frame(right=synth.pose("open"), left=synth.pose("index+middle", offset=(0, 60)), n=4)
+    scrolls = [c for c in d.out if isinstance(c, Scroll)]
+    assert scrolls[-1].dy == -1                                # hand down = scroll down
+    d.frame(right=synth.pose("open"), left=synth.pose("open"), n=6)          # leave pose
+    d.frame(right=synth.pose("open"), left=synth.pose("index+middle", offset=(0, -60)), n=10)
+    settled = len([c for c in d.out if isinstance(c, Scroll)])   # re-entry may scroll once
+    d.frame(right=synth.pose("open"), left=synth.pose("index+middle", offset=(0, -60)), n=5)
+    assert len([c for c in d.out if isinstance(c, Scroll)]) == settled  # held still: no scroll
 
 
 def test_finish_releases_everything_and_drops_ink():
@@ -651,16 +672,16 @@ def test_split_pinch_mouse_hand_both_present_and_solo_fallback():
     d.frame(right=synth.pose("open"), left=synth.pose("open"), n=5)
     assert MouseUp("left") in d.keys()
 
-    # One hand only: pinch still clicks, by side (right hand = left button...).
+    # One hand only: pinch meaning follows WHICH hand (mouse = left always,
+    # writing alone = right) - never how many hands are visible.
     solo_r = toy()
     solo_r.frame(right=synth.pinch_index(), n=20)
-    assert solo_r.keys() == [MouseDown("left")]
-    # (...left hand = right button), whichever hand is showing.
+    assert solo_r.keys() == [MouseDown("right")]
     solo_l = toy()
     solo_l.frame(left=synth.pinch_index(), n=20)
-    assert solo_l.keys() == [MouseDown("right")]
+    assert solo_l.keys() == [MouseDown("left")]
     solo_l.frame(left=synth.pose("open"), n=5)
-    assert solo_l.keys()[-1] == MouseUp("right")
+    assert solo_l.keys()[-1] == MouseUp("left")
 
 
 def test_legacy_mode_old_hands_and_no_wheel():
